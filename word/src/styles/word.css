@@ -1,0 +1,678 @@
+/* Microsoft Word Editor Stylesheet - Windows 11 Fluent */
+
+.word-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  position: relative;
+  background-color: #f3f3f3;
+  overflow: hidden;
+}
+
+[data-theme='dark'] .word-workspace {
+  background-color: #1a1a1a;
+}
+
+.word-main-area {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Navigation Pane / Outline */
+.word-nav-pane {
+  width: 240px;
+  background-color: #ffffff;
+  border-right: 1px solid #e1dfdd;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  z-index: 20;
+}
+
+[data-theme='dark'] .word-nav-pane {
+  background-color: #27272a;
+  border-right-color: #3f3f46;
+}
+
+.word-nav-header {
+  padding: 10px 14px;
+  font-weight: 600;
+  font-size: 13px;
+  border-bottom: 1px solid #e1dfdd;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.word-nav-item {
+  padding: 8px 14px;
+  font-size: 12px;
+  color: #605e5c;
+  border-left: 3px solid transparent;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.word-nav-item:hover {
+  background-color: #f3f3f3;
+  color: #242424;
+}
+
+.word-nav-item.active {
+  border-left-color: #185abd;
+  background-color: #eff6ff;
+  color: #185abd;
+  font-weight: 600;
+}
+
+/* 1. Horizontal Ruler Bar matching Screenshot */
+.word-ruler-bar {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  background-color: #f3f3f3;
+  border-bottom: 1px solid #e1dfdd;
+  user-select: none;
+  position: relative;
+  z-index: 30;
+}
+
+[data-theme='dark'] .word-ruler-bar {
+  background-color: #1f1f1f;
+  border-bottom-color: #3f3f46;
+}
+
+.ruler-corner-box {
+  width: 32px;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid #e1dfdd;
+  background-color: #f3f3f3;
+  flex-shrink: 0;
+}
+
+[data-theme='dark'] .ruler-corner-box {
+  background-color: #1f1f1f;
+  border-right-color: #3f3f46;
+}
+
+.ruler-track-container {
+  position: relative;
+  margin: 0 auto;
+  height: 18px;
+  background-color: #e5e7eb;
+  border: 1px solid #d1d5db;
+  border-radius: 2px;
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+[data-theme='dark'] .ruler-track-container {
+  background-color: #374151;
+  border-color: #52525b;
+}
+
+.ruler-margin-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background-color: #e5e7eb;
+  z-index: 1;
+}
+
+[data-theme='dark'] .ruler-margin-zone {
+  background-color: #374151;
+}
+
+.ruler-margin-zone.left {
+  left: 0;
+  border-right: 1px solid #cbd5e1;
+}
+
+.ruler-margin-zone.right {
+  right: 0;
+  border-left: 1px solid #cbd5e1;
+}
+
+.ruler-hourglass-marker-wrap {
+  position: absolute;
+  top: -2px;
+  z-index: 10;
+  cursor: ew-resize;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.2));
+}
+
+.ruler-right-marker {
+  position: absolute;
+  bottom: 0px;
+  z-index: 10;
+  cursor: ew-resize;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.2));
+}
+
+.ruler-active-scale {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background-color: #ffffff;
+  display: flex;
+  align-items: stretch;
+  z-index: 2;
+  border-left: 1px solid #cbd5e1;
+  border-right: 1px solid #cbd5e1;
+  overflow: hidden;
+}
+
+[data-theme='dark'] .ruler-active-scale {
+  background-color: #27272a;
+  border-left-color: #52525b;
+  border-right-color: #52525b;
+}
+
+.ruler-segment {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  border-right: 1px solid #d1d5db;
+  box-sizing: border-box;
+}
+
+[data-theme='dark'] .ruler-segment {
+  border-right-color: #52525b;
+}
+
+.ruler-unit-number {
+  position: absolute;
+  right: 3px;
+  top: 1px;
+  font-size: 9px;
+  color: #605e5c;
+  font-weight: 500;
+  line-height: 1;
+  pointer-events: none;
+  user-select: none;
+}
+
+[data-theme='dark'] .ruler-unit-number {
+  color: #9ca3af;
+}
+
+.ruler-subtick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  background-color: #d1d5db;
+}
+
+[data-theme='dark'] .ruler-subtick {
+  background-color: #52525b;
+}
+
+.ruler-subtick.quarter-1 { left: 25%; height: 3px; }
+.ruler-subtick.half { left: 50%; height: 6px; }
+.ruler-subtick.quarter-3 { left: 75%; height: 3px; }
+
+/* 2. Vertical Ruler */
+.word-vertical-ruler {
+  width: 24px;
+  background-color: #ffffff;
+  border-right: 1px solid #e1dfdd;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+[data-theme='dark'] .word-vertical-ruler {
+  background-color: #27272a;
+  border-right-color: #3f3f46;
+}
+
+.vertical-ruler-margin {
+  background-color: #e5e7eb;
+}
+
+[data-theme='dark'] .vertical-ruler-margin {
+  background-color: #374151;
+}
+
+.vertical-ruler-scale {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.vertical-ruler-segment {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 4px;
+  border-bottom: 1px solid #d1d5db;
+}
+
+.vertical-ruler-number {
+  font-size: 8.5px;
+  color: #605e5c;
+}
+
+/* 3. Scrollable Canvas */
+.word-canvas-scroller {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: auto;
+  padding: 24px 16px 80px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  background-color: #f3f3f3;
+}
+
+[data-theme='dark'] .word-canvas-scroller {
+  background-color: #1a1a1a;
+}
+
+/* Multi-Page Stack & Layout */
+.word-pages-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  width: 100%;
+}
+
+.word-page-separator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 24px;
+  position: relative;
+  user-select: none;
+}
+
+.word-page-separator-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: repeating-linear-gradient(90deg, #cbd5e1, #cbd5e1 6px, transparent 6px, transparent 12px);
+}
+
+.word-page-separator-badge {
+  position: relative;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 10px;
+  border-radius: 12px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+[data-theme='dark'] .word-page-separator-badge {
+  background: #3f3f46;
+  color: #94a3b8;
+}
+
+/* Realistic White Paper Sheet */
+.office-word-page {
+  position: relative;
+  background-color: #ffffff;
+  color: #1f2937;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 4px 12px rgba(0, 0, 0, 0.05);
+  border: 1px solid #e1dfdd;
+  border-radius: 1px;
+  /* Standard US Letter: 8.5in x 11in = 816px x 1056px at 96 DPI */
+  width: 816px;
+  min-height: 1056px;
+  height: auto;
+  overflow: visible;
+  box-sizing: border-box;
+  padding: 96px; /* 1 inch margin */
+  transition: transform 0.15s ease, width 0.15s ease;
+  transform-origin: top center;
+}
+
+[data-theme='dark'] .office-word-page {
+  background-color: #ffffff;
+  color: #1f2937;
+  border-color: #3f3f46;
+}
+
+.office-word-page.a4 {
+  width: 794px;
+  min-height: 1123px;
+}
+
+.office-word-page.landscape {
+  width: 1056px;
+  min-height: 816px;
+}
+
+/* Page Header & Footer */
+.page-header-zone {
+  position: absolute;
+  top: 36px;
+  left: 96px;
+  right: 96px;
+  font-size: 11px;
+  color: #9ca3af;
+  border-bottom: 1px dashed #e5e7eb;
+  padding-bottom: 4px;
+  display: flex;
+  justify-content: space-between;
+}
+
+.page-footer-zone {
+  position: absolute;
+  bottom: 36px;
+  left: 96px;
+  right: 96px;
+  font-size: 11px;
+  color: #9ca3af;
+  border-top: 1px dashed #e5e7eb;
+  padding-top: 4px;
+  display: flex;
+  justify-content: space-between;
+}
+
+/* Word Rich Editor Surface */
+.word-editor-body {
+  min-height: 860px;
+  outline: none;
+  font-family: inherit;
+  font-size: 12pt;
+  line-height: 1.5;
+  color: #111827;
+  caret-color: #000000;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.word-editor-body:focus {
+  outline: none;
+}
+
+.word-editor-body h1 {
+  font-size: 24pt;
+  font-weight: 700;
+  color: #185abd;
+  margin-top: 16px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 4px;
+}
+
+.word-editor-body h2 {
+  font-size: 18pt;
+  font-weight: 600;
+  color: #1e3a8a;
+  margin-top: 14px;
+  margin-bottom: 6px;
+}
+
+.word-editor-body h3 {
+  font-size: 14pt;
+  font-weight: 600;
+  color: #1f2937;
+  margin-top: 12px;
+  margin-bottom: 4px;
+}
+
+.word-editor-body p {
+  margin-bottom: 10pt;
+  min-height: 1.25em;
+  position: relative;
+}
+
+.word-editor-body ul, .word-editor-body ol {
+  margin-left: 28px;
+  margin-bottom: 10pt;
+}
+
+.word-editor-body li {
+  margin-bottom: 4pt;
+}
+
+.word-editor-body blockquote {
+  border-left: 4px solid #185abd;
+  padding: 6px 16px;
+  margin: 12px 0;
+  background-color: #f8fafc;
+  color: #475569;
+  font-style: italic;
+}
+
+.word-editor-body a {
+  color: #0284c7;
+  text-decoration: underline;
+  cursor: pointer;
+  word-break: break-all;
+}
+
+.word-editor-body a:hover {
+  color: #0369a1;
+  text-decoration: underline;
+}
+
+.word-editor-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0 16px 0;
+  font-size: 9.5pt;
+}
+
+.word-editor-body th, .word-editor-body td {
+  border: 1px solid #cbd5e1;
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.word-editor-body th {
+  background-color: #1e4d58;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.word-editor-body tr:nth-child(even) td {
+  background-color: #f8fafc;
+}
+
+.word-editor-body img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 2px;
+  display: block;
+  margin: 12px auto;
+}
+
+/* 4. Modern Windows 11 Status Bar Matching Screenshot */
+.office-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 26px;
+  padding: 0 14px;
+  background-color: #f3f3f3;
+  border-top: 1px solid #e1dfdd;
+  font-size: 11.5px;
+  color: #323130;
+  user-select: none;
+  z-index: 30;
+}
+
+[data-theme='dark'] .office-statusbar {
+  background-color: #1f1f1f;
+  border-top-color: #3f3f46;
+  color: #d4d4d8;
+}
+
+.statusbar-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.statusbar-item {
+  font-size: 11.5px;
+  color: #323130;
+}
+
+[data-theme='dark'] .statusbar-item {
+  color: #d4d4d8;
+}
+
+.statusbar-item.clickable {
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 2px;
+  background: transparent;
+  border: none;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: inherit;
+  transition: background-color 0.12s;
+}
+
+.statusbar-item.clickable:hover {
+  background-color: rgba(0, 0, 0, 0.07);
+}
+
+[data-theme='dark'] .statusbar-item.clickable:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.statusbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.statusbar-focus-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 2px;
+  font-size: 11.5px;
+  color: #323130;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  transition: background-color 0.12s;
+}
+
+[data-theme='dark'] .statusbar-focus-btn {
+  color: #d4d4d8;
+}
+
+.statusbar-focus-btn:hover {
+  background-color: rgba(0, 0, 0, 0.07);
+}
+
+.statusbar-view-modes {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.view-mode-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  border-radius: 2px;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  transition: background-color 0.12s;
+}
+
+.view-mode-btn:hover {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+
+.zoom-slider-container {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zoom-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  color: #424242;
+  border-radius: 2px;
+}
+
+[data-theme='dark'] .zoom-btn {
+  color: #cccccc;
+}
+
+.zoom-btn:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+}
+
+.zoom-range-input {
+  width: 90px;
+  height: 3px;
+  accent-color: #605e5c;
+  cursor: pointer;
+}
+
+.zoom-percentage-text {
+  font-size: 11.5px;
+  color: #323130;
+  width: 38px;
+  text-align: right;
+  cursor: pointer;
+  font-family: 'Segoe UI', -apple-system, sans-serif;
+}
+
+[data-theme='dark'] .zoom-percentage-text {
+  color: #d4d4d8;
+}
+
+/* Office Content Controls & Developer Mode */
+.office-content-control {
+  position: relative;
+  transition: all 0.15s ease;
+}
+
+.office-content-control.rich-text-control:hover,
+.office-content-control.plain-text-control:hover,
+.office-content-control.picture-control:hover {
+  outline: 1px solid #0f6cbd;
+}
+
+.word-design-mode-active .office-content-control {
+  outline: 1px dashed #0f6cbd !important;
+  background-color: rgba(15, 108, 189, 0.05) !important;
+}
+
+.word-design-mode-active .office-content-control::before {
+  content: "«Control»";
+  font-size: 10px;
+  color: #0f6cbd;
+  font-weight: 700;
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+

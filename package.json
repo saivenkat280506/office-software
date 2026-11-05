@@ -1,0 +1,31 @@
+{
+  "name": "office-software",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "npm --prefix word start",
+    "dev": "npm --prefix word run dev",
+    "build": "npm --prefix word run build && npm --prefix deck run build",
+    "build:word": "npm --prefix word run build",
+    "build:deck": "npm --prefix deck run build",
+    "clean": "rm -rf word/dist deck/dist word/*.tsbuildinfo deck/*.tsbuildinfo word/scratch",
+    "test": "npm --prefix word test && npm --prefix deck test && npm run converter:test",
+    "word": "npm --prefix word run electron:dev",
+    "deck": "npm --prefix deck run electron:dev",
+    "dev:word": "npm --prefix word run dev",
+    "dev:deck": "npm --prefix deck run dev",
+    "start:word": "npm --prefix word start",
+    "start:deck": "npm --prefix deck start",
+    "electron:word": "npm --prefix word run electron:dev",
+    "electron:deck": "npm --prefix deck run electron:dev",
+    "converter:server": "conversion_service/.venv/bin/uvicorn conversion_service.server:app --host 0.0.0.0 --port 8000",
+    "converter:test": "conversion_service/.venv/bin/python3 -m unittest discover -s conversion_service/tests",
+    "converter:cli": "conversion_service/.venv/bin/python3 -m conversion_service.cli",
+    "release:mac": "npm --prefix word run dist:mac && npm --prefix deck run dist:mac",
+    "release:mac:all": "npm --prefix word run dist:mac:all && npm --prefix deck run dist:mac:all",
+    "release:win": "npm --prefix word run dist:win && npm --prefix deck run dist:win",
+    "release:linux": "npm --prefix word run dist:linux && npm --prefix deck run dist:linux",
+    "release:all": "npm --prefix word run dist:all && npm --prefix deck run dist:all"
+  }
+}

@@ -1,0 +1,763 @@
+/* Microsoft Word & Office Modern Fluent Floating Ribbon Styles */
+
+.office-chrome {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background-color: #f3f3f3;
+  color: #242424;
+  font-family: 'Aptos', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+[data-theme='dark'] .office-chrome {
+  background-color: #1f1f1f;
+  color: #f4f4f5;
+}
+
+/* 1. Header / Windows Titlebar */
+.office-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 38px;
+  padding: 0 8px 0 12px;
+  background-color: #f3f3f3;
+  border-bottom: none;
+  z-index: 50;
+  user-select: none;
+}
+
+[data-theme='dark'] .office-titlebar {
+  background-color: #1f1f1f;
+}
+
+.office-titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.word-app-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  background: #185abd;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 13px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+}
+
+.ppt-app-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  background: #c43e1c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 13px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+}
+
+.office-qat {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.qat-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 3px;
+  color: #424242;
+  transition: all 0.1s ease;
+}
+
+[data-theme='dark'] .qat-button {
+  color: #cccccc;
+}
+
+.qat-button:hover {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+
+[data-theme='dark'] .qat-button:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.qat-button:active {
+  background-color: rgba(0, 0, 0, 0.1);
+}
+
+.qat-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.office-titlebar-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1;
+}
+
+.doc-title-input {
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #242424;
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+[data-theme='dark'] .doc-title-input {
+  color: #ffffff;
+}
+
+.doc-title-input:hover {
+  background-color: rgba(0, 0, 0, 0.05);
+  border-color: #d1d5db;
+}
+
+.doc-title-input:focus {
+  background-color: #ffffff;
+  border-color: #185abd;
+  outline: none;
+}
+
+.save-status-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #605e5c;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: rgba(0, 0, 0, 0.04);
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.status-dot.saved { background-color: #107c41; }
+.status-dot.saving { background-color: #0078d4; animation: pulse 1s infinite; }
+.status-dot.unsaved { background-color: #d83b01; }
+
+.office-titlebar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+@media (min-width: 1181px) {
+  .office-titlebar {
+    position: relative;
+  }
+
+  .office-titlebar .office-titlebar-center {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    width: clamp(180px, calc(100vw - 1020px), 420px);
+    flex: none;
+  }
+
+  .office-titlebar .titlebar-search {
+    max-width: none;
+  }
+}
+
+/* Windows Window Controls (Minimize, Maximize, Close) */
+.win-controls {
+  display: flex;
+  align-items: center;
+}
+
+.win-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 32px;
+  color: #424242;
+  transition: background-color 0.1s;
+}
+
+[data-theme='dark'] .win-btn {
+  color: #cccccc;
+}
+
+.win-btn:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+}
+
+.win-btn.close:hover {
+  background-color: #c42b1c;
+  color: #ffffff;
+}
+
+/* 2. Ribbon Tabs Row */
+.ribbon-tabs-row {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 14px;
+  gap: 2px;
+  background-color: #f3f3f3;
+  user-select: none;
+}
+
+[data-theme='dark'] .ribbon-tabs-row {
+  background-color: #1f1f1f;
+}
+
+.ribbon-tab-btn {
+  position: relative;
+  padding: 4px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #323130;
+  border-radius: 4px;
+  transition: background-color 0.12s;
+  cursor: pointer;
+}
+
+[data-theme='dark'] .ribbon-tab-btn {
+  color: #e5e5e5;
+}
+
+.ribbon-tab-btn:hover {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+
+[data-theme='dark'] .ribbon-tab-btn:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.ribbon-tab-btn.active {
+  color: #185abd;
+  font-weight: 600;
+}
+
+[data-theme='dark'] .ribbon-tab-btn.active {
+  color: #60a5fa;
+}
+
+/* Active tab underline bar matching screenshot */
+.ribbon-tab-btn.active::after {
+  content: '';
+  position: absolute;
+  bottom: 0px;
+  left: 10px;
+  right: 10px;
+  height: 2.5px;
+  border-radius: 2px;
+  background-color: #185abd;
+}
+
+[data-theme='dark'] .ribbon-tab-btn.active::after {
+  background-color: #60a5fa;
+}
+
+/* 3. Ribbon Container (Modern Fluent Floating Card) */
+.office-ribbon-floating-card,
+.ribbon-surface {
+  margin: 0 8px 6px 8px;
+  background-color: #ffffff;
+  border: 1px solid #e1dfdd;
+  border-radius: 6px;
+  box-shadow: 0 1.2px 3.6px rgba(0, 0, 0, 0.07);
+  display: flex;
+  align-items: stretch;
+  height: 78px;
+  padding: 2px 6px;
+  user-select: none;
+  position: relative;
+  z-index: 40;
+  box-sizing: border-box;
+}
+
+[data-theme='dark'] .office-ribbon-floating-card,
+[data-theme='dark'] .ribbon-surface {
+  background-color: #27272a;
+  border-color: #3f3f46;
+  box-shadow: 0 1.2px 3.6px rgba(0, 0, 0, 0.35);
+}
+
+.ribbon-group {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 0 6px;
+  border-right: 1px solid #edebe9;
+  flex-shrink: 0;
+  position: relative;
+}
+
+[data-theme='dark'] .ribbon-group {
+  border-right-color: #3f3f46;
+}
+
+.ribbon-group-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  height: 52px;
+}
+
+.ribbon-group-column {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  justify-content: center;
+}
+
+.ribbon-group-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  padding-top: 0;
+  height: 15px;
+}
+
+.ribbon-group-label {
+  font-size: 10px;
+  color: #605e5c;
+  font-weight: 500;
+  text-align: center;
+  line-height: 1;
+}
+
+[data-theme='dark'] .ribbon-group-label {
+  color: #a1a1aa;
+}
+
+.dialog-launcher-btn {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #8a8886;
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.dialog-launcher-btn:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+  color: #323130;
+}
+
+/* Tool Buttons Matching Windows 11 Word UI */
+.word-tool-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 3px;
+  color: #323130;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.1s ease;
+  border: 1px solid transparent;
+}
+
+[data-theme='dark'] .word-tool-btn {
+  color: #f4f4f5;
+}
+
+.word-tool-btn:hover {
+  background-color: #f3f3f3;
+  border-color: #e1dfdd;
+}
+
+[data-theme='dark'] .word-tool-btn:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+  border-color: #52525b;
+}
+
+.word-tool-btn.active {
+  background-color: #cbe2fd !important;
+  border-color: #0f6cbd !important;
+  color: #0f6cbd !important;
+  font-weight: 700 !important;
+  box-shadow: inset 0 1px 2px rgba(15, 108, 189, 0.2);
+}
+
+[data-theme='dark'] .word-tool-btn.active {
+  background-color: rgba(96, 165, 250, 0.35) !important;
+  border-color: #60a5fa !important;
+  color: #bfdbfe !important;
+  font-weight: 700 !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+@keyframes officeFadeIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Large Paste Button */
+.word-paste-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  min-width: 48px;
+  height: 64px;
+  border-radius: 4px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: all 0.1s ease;
+}
+
+.word-paste-btn:hover {
+  background-color: #f3f3f3;
+  border-color: #e1dfdd;
+}
+
+.word-paste-label {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  margin-top: 2px;
+}
+
+/* Combobox Pickers */
+.word-combobox {
+  height: 24px;
+  border: 1px solid #d1d5db;
+  border-radius: 3px;
+  background-color: #ffffff;
+  color: #242424;
+  font-size: 12px;
+  padding: 0 6px;
+  cursor: pointer;
+  outline: none;
+}
+
+[data-theme='dark'] .word-combobox {
+  background-color: #18181b;
+  border-color: #52525b;
+  color: #f4f4f5;
+}
+
+.word-combobox:hover {
+  border-color: #9ca3af;
+}
+
+.word-combobox:focus {
+  border-color: #185abd;
+}
+
+/* Color Picker Button Underline Bar */
+.color-swatch-bar {
+  width: 14px;
+  height: 3px;
+  border-radius: 1px;
+  margin-top: 1px;
+}
+
+/* Ribbon Collapse Chevron on Far Right */
+.ribbon-collapse-zone {
+  margin-left: auto;
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 2px;
+}
+
+/* ===== Title bar extras (AutoSave, Search, Avatar) ===== */
+.autosave-group { display: flex; align-items: center; gap: 6px; margin-left: 6px; font-size: 12px; }
+.autosave-toggle { position: relative; display: flex; align-items: center; width: 40px; height: 20px; border-radius: 10px; border: 1px solid #616161; background: transparent; cursor: pointer; padding: 0 4px; font-size: 10px; font-weight: 600; }
+.autosave-toggle.on { background: #0f6cbd; border-color: #0f6cbd; color: #fff; justify-content: flex-start; }
+.autosave-toggle.off { color: #424242; justify-content: flex-end; }
+.autosave-knob { position: absolute; top: 3px; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
+.autosave-toggle.on .autosave-knob { right: 3px; }
+.autosave-toggle.off .autosave-knob { left: 3px; background: #424242; }
+.doc-name-group { display: flex; align-items: center; gap: 6px; margin-left: 8px; font-size: 12px; }
+.doc-saved-text { display: flex; align-items: center; gap: 4px; color: #605e5c; font-size: 12px; }
+.titlebar-search { display: flex; align-items: center; gap: 6px; width: 100%; max-width: 420px; height: 28px; padding: 0 10px; border: 1px solid #d1d1d1; border-radius: 6px; background: #fff; color: #616161; }
+.titlebar-search input { border: none; outline: none; background: transparent; flex: 1; font-size: 12px; }
+.titlebar-avatar { width: 24px; height: 24px; border-radius: 50%; background: linear-gradient(135deg, #c2410c, #7c3aed); color: #fff; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+
+/* ===== Tab row actions ===== */
+.tabrow-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.tabrow-btn { display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; font-size: 12px; border: 1px solid #d1d1d1; border-radius: 4px; background: #fff; color: #242424; cursor: pointer; }
+.tabrow-btn:hover { background: #f5f5f5; }
+.tabrow-btn.share { background: #1d5fc9; border-color: #1d5fc9; color: #fff; }
+
+/* ===== Styles gallery / editing ===== */
+.styles-gallery {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  height: 50px;
+}
+
+.style-card {
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #e1dfdd;
+  border-radius: 2px;
+  background: #ffffff;
+  cursor: pointer;
+  padding: 0 4px;
+  box-sizing: border-box;
+  transition: all 0.1s ease;
+}
+
+.style-card:hover {
+  background: #f5f5f5;
+  border-color: #c8c6c4;
+}
+
+.style-card.normal {
+  width: 64px;
+}
+
+.style-card.active {
+  border: 2px solid #0f6cbd !important;
+  background: #eef6ff !important;
+  box-shadow: 0 0 0 1px #0f6cbd !important;
+}
+
+[data-theme='dark'] .style-card.active {
+  border: 2px solid #60a5fa !important;
+  background: rgba(96, 165, 250, 0.25) !important;
+  box-shadow: 0 0 0 1px #60a5fa !important;
+}
+
+.style-card.normal .normal-text {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: #242424;
+}
+
+.style-card.no-spacing {
+  width: 62px;
+}
+
+.style-card.no-spacing .no-spacing-text {
+  font-size: 11px;
+  font-weight: 400;
+  color: #242424;
+  text-align: center;
+  line-height: 1.15;
+}
+
+.style-card.heading {
+  width: 70px;
+}
+
+.style-card.heading.active {
+  border: 1px solid #0f4761;
+  box-shadow: 0 0 0 1px #0f4761;
+}
+
+.style-card.heading .heading-text {
+  font-size: 15px;
+  font-weight: 600;
+  color: #0f4761;
+}
+
+/* Editing group column */
+.editing-column {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  width: 60px;
+  height: 50px;
+}
+
+.editing-row-btn {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 2px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: #323130;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  line-height: 1;
+  text-align: left;
+  width: 100%;
+  box-sizing: border-box;
+  transition: all 0.1s ease;
+}
+
+.editing-row-btn:hover {
+  background-color: #f3f3f3;
+  border-color: #e1dfdd;
+}
+
+.editing-row-btn span {
+  flex: 1;
+}
+
+/* Voice, Add-ins, Editor tool buttons */
+.ribbon-tool-large {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 38px;
+  height: 50px;
+  padding: 2px 2px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: #323130;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: all 0.1s ease;
+}
+
+.ribbon-tool-large:hover {
+  background-color: #f3f3f3;
+  border-color: #e1dfdd;
+}
+
+.ribbon-tool-large-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 11px;
+  font-family: inherit;
+  color: #323130;
+  line-height: 1;
+}
+
+
+/* ===== Legacy class aliases (PowerPoint ribbon) ===== */
+.ribbon-tab { position: relative; padding: 4px 10px; font-size: 13px; color: #323130; border-radius: 4px; cursor: pointer; }
+.ribbon-tab:hover { background: rgba(0,0,0,0.06); }
+.ribbon-tab.active { font-weight: 600; }
+.ribbon-tab.active::after { content: ''; position: absolute; bottom: 0; left: 10px; right: 10px; height: 2.5px; border-radius: 2px; background: #c43e1c; }
+.file-tab-btn { padding: 4px 10px; font-size: 13px; color: #323130; border-radius: 4px; cursor: pointer; }
+.ribbon-surface { display: flex; align-items: stretch; min-height: 94px; margin: 2px 10px 6px; padding: 4px 6px; background: #fff; border: 1px solid #e1dfdd; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+
+/* ===== Shared tool buttons (Insert/Layout/PowerPoint tabs) ===== */
+.office-ribbon, .office-ribbon-wrapper { flex-shrink: 0; }
+.tool-btn-large { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 56px; height: 66px; padding: 4px 8px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #323130; font-size: 11px; cursor: pointer; text-align: center; transition: background .1s; }
+.tool-btn-large:hover { background: #f3f3f3; border-color: #e1dfdd; }
+.tool-btn-large.active, .tool-btn-small.active { background-color: #cbe2fd !important; border-color: #0f6cbd !important; color: #0f6cbd !important; font-weight: 700 !important; box-shadow: inset 0 1px 2px rgba(15, 108, 189, 0.2); }
+[data-theme='dark'] .tool-btn-large.active, [data-theme='dark'] .tool-btn-small.active { background-color: rgba(96, 165, 250, 0.35) !important; border-color: #60a5fa !important; color: #bfdbfe !important; font-weight: 700 !important; }
+.tool-btn-large:disabled { opacity: .4; cursor: default; }
+.tool-btn-small { display: flex; align-items: center; justify-content: center; width: 26px; height: 24px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: #323130; cursor: pointer; }
+.tool-btn-small:hover { background: #f3f3f3; border-color: #e1dfdd; }
+.tool-select { height: 24px; border: 1px solid #d1d5db; border-radius: 3px; background: #fff; font-size: 12px; padding: 0 4px; }
+.titlebar-action-btn { display: flex; align-items: center; gap: 5px; padding: 2px 8px; height: 26px; font-size: 11.5px; border: 1px solid #d1d1d1; border-radius: 4px; background: #fff; color: #242424; cursor: pointer; }
+.titlebar-action-btn:hover:not(:disabled) { background: #f5f5f5; }
+.titlebar-action-btn:disabled { opacity: .45; cursor: default; }
+.color-picker-wrapper { position: relative; }
+.color-input-hidden { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.ribbon-menu { position: absolute; top: 100%; left: 0; z-index: 300; min-width: 150px; padding: 4px; background: #fff; border: 1px solid #d1d5db; border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.15); display: flex; flex-direction: column; }
+.ribbon-menu button { text-align: left; padding: 6px 10px; font-size: 12px; border-radius: 3px; background: transparent; border: none; cursor: pointer; }
+.ribbon-menu button:hover { background: #f3f3f3; }
+.word-editor-body.show-marks p::after, .word-editor-body.show-marks li::after, .word-editor-body.show-marks h1::after, .word-editor-body.show-marks h2::after, .word-editor-body.show-marks h3::after { content: '\00B6'; color: #3b82f6; margin-left: 2px; font-size: .8em; }
+[data-theme='dark'] .tool-btn-large, [data-theme='dark'] .tool-btn-small { color: #f4f4f5; }
+[data-theme='dark'] .tool-btn-large:hover, [data-theme='dark'] .tool-btn-small:hover { background: rgba(255,255,255,.1); }
+
+.word-paste-btn, .style-card, .word-tool-btn, .tabrow-btn { color: #242424; font-family: inherit; }
+.word-paste-btn { background: transparent; }
+.style-card { padding: 0 6px; }
+[data-theme='dark'] .word-paste-btn, [data-theme='dark'] .word-tool-btn { color: #f4f4f5; }
+[data-theme='dark'] .style-card { background: #3f3f46; color: #f4f4f5; }
+.ribbon-group-footer { min-height: 16px; }
+.word-tool-btn.wide { height: 22px; }
+
+.office-ribbon-floating-card .tool-btn-large {
+  min-width: 42px;
+  height: 50px;
+  padding: 2px 4px;
+  gap: 2px;
+  font-size: 11px;
+}
+
+.ribbon-num-input {
+  width: 46px;
+  height: 20px;
+  font-size: 11px;
+  border: 1px solid #d1d5db;
+  border-radius: 3px;
+  padding: 0 4px;
+  background: #ffffff;
+  color: #242424;
+}
+
+.theme-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #d1d5db;
+  border-radius: 3px;
+  background: #ffffff;
+  padding: 2px 6px;
+  height: 48px;
+  min-width: 50px;
+  cursor: pointer;
+  transition: all 0.1s ease;
+}
+
+.theme-preset-card:hover {
+  border-color: #0078d4;
+  background: #f0f7ff;
+}
+
+.theme-preset-card.active {
+  border-color: #0078d4;
+  box-shadow: 0 0 0 1px #0078d4;
+}
+
+.table-grid-cell {
+  width: 14px;
+  height: 14px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  cursor: pointer;
+  border-radius: 1px;
+}
+
+.table-grid-cell.highlighted {
+  background: #bfdbfe;
+  border-color: #2563eb;
+}

@@ -1,0 +1,20 @@
+import puppeteer from 'puppeteer-core';
+const browser = await puppeteer.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless:true, defaultViewport:{width:1440,height:1000}});
+const page = await browser.newPage();
+await page.goto('http://localhost:5173/', {waitUntil:'networkidle0'});
+await page.evaluate(()=>{const el=[...document.querySelectorAll('*')].find(e=>e.textContent?.trim()==='Blank Document' && e.children.length===0);(el?.closest('div[role],button,div')||el)?.click();});
+await new Promise(r=>setTimeout(r,1000));
+const sel=await page.$('.office-word-page .word-editor-body'); await sel.click();
+const para='The old print shop on Alder Street fills every Thursday evening with makers, letterpress printers, ceramicists and photographers who share benches, tools and time. A studio is a place where unfinished things are welcome, and the cross-talk between crafts is the point of the whole arrangement. ';
+for(let s=1;s<=4;s++){await page.keyboard.type('Section '+s);await page.keyboard.press('Enter');await page.keyboard.press('Enter');await page.keyboard.type(para.repeat(4));await page.keyboard.press('Enter');await page.keyboard.press('Enter');await new Promise(r=>setTimeout(r,300));}
+await new Promise(r=>setTimeout(r,800));
+const state=()=>page.evaluate(()=>({pages:document.querySelectorAll('.office-word-page').length,status:document.body.innerText.match(/Page \d+ of \d+/)?.[0],editors:[...document.querySelectorAll('.office-word-page .word-editor-body')].map(e=>e.textContent.length),margins:[...document.querySelectorAll('.office-word-page')].map(e=>getComputedStyle(e).padding)}));
+console.log('initial', await state());
+const tab=async(name)=>{await page.evaluate(n=>{[...document.querySelectorAll('.ribbon-tab-btn')].find(e=>e.textContent?.trim()===n)?.click();},name);await new Promise(r=>setTimeout(r,300));};
+const menu=async(title)=>{await page.evaluate(t=>{document.querySelector(`button[title="${t}"]`)?.click();},title);await new Promise(r=>setTimeout(r,300));};
+const item=async(text)=>{const ok=await page.evaluate(t=>{const b=[...document.querySelectorAll('button.office-dropdown-item')].find(e=>e.textContent?.trim().startsWith(t));b?.click();return !!b;},text);await new Promise(r=>setTimeout(r,900));return ok;};
+await tab('Layout'); await menu('Margins'); console.log('click narrow', await item('Narrow')); console.log('after narrow', await state()); await page.screenshot({path:'/tmp/word-narrow2.png'});
+await tab('Design'); await menu('Page Borders'); console.log('click box', await item('Box Border')); console.log('after border', await state()); await page.screenshot({path:'/tmp/word-border2.png'});
+await tab('Home'); console.log('spacing titles', await page.evaluate(()=>[...document.querySelectorAll('button')].map(b=>b.title).filter(t=>t.toLowerCase().includes('spacing'))));
+await menu('Line and Paragraph Spacing'); console.log('click 2.0', await item('2.0')); console.log('after 2.0', await state()); await page.screenshot({path:'/tmp/word-spacing2.png'});
+await browser.close();

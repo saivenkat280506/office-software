@@ -1,0 +1,25 @@
+import puppeteer from 'puppeteer-core';
+const browser = await puppeteer.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless:true, defaultViewport:{width:1440,height:1000}});
+const page = await browser.newPage();
+await page.goto('http://localhost:5173/', {waitUntil:'networkidle0'});
+await page.evaluate(()=>{const el=[...document.querySelectorAll('*')].find(e=>e.textContent?.trim()==='Blank Document' && e.children.length===0);(el?.closest('div[role],button,div')||el)?.click();});
+await new Promise(r=>setTimeout(r,1000));
+const sel=await page.$('.office-word-page .word-editor-body'); await sel.click();
+const para='The old print shop on Alder Street fills every Thursday evening with makers, letterpress printers, ceramicists and photographers who share benches, tools and time. A studio is a place where unfinished things are welcome, and the cross-talk between crafts is the point of the whole arrangement. ';
+const dump=()=>page.evaluate(()=>{
+  const eds=[...document.querySelectorAll('.office-word-page .word-editor-body')];
+  const active=eds.indexOf(document.activeElement);
+  const s=window.getSelection();
+  const markers=[...document.querySelectorAll('[data-office-caret-bookmark]')].map(m=>({parent:m.parentElement?.tagName, page:eds.indexOf(m.closest('.word-editor-body')), idx:[...m.parentElement.children].indexOf(m)}));
+  return {active, anchor:active>=0?{node:s?.anchorNode?.nodeName, off:s?.anchorOffset}:null, markers, page2html:eds[1]?.innerHTML.slice(0,400), page2text:eds[1]?.textContent?.slice(0,200)};
+});
+await page.keyboard.type('Section 1');await page.keyboard.press('Enter');await page.keyboard.press('Enter');await page.keyboard.type(para.repeat(4));await page.keyboard.press('Enter');await page.keyboard.press('Enter');
+await new Promise(r=>setTimeout(r,1200));
+console.log('after s1',JSON.stringify(await dump(),null,2));
+await page.keyboard.type('Section 2');await page.keyboard.press('Enter');await page.keyboard.press('Enter');await page.keyboard.type(para.repeat(4));await page.keyboard.press('Enter');await page.keyboard.press('Enter');
+await new Promise(r=>setTimeout(r,1200));
+console.log('after s2',JSON.stringify(await dump(),null,2));
+await page.keyboard.type('Section 3');
+await new Promise(r=>setTimeout(r,600));
+console.log('after s3 typing',JSON.stringify(await page.evaluate(()=>[...document.querySelectorAll('.office-word-page .word-editor-body')].map(e=>e.textContent.slice(0,80))),null,2));
+await browser.close();
