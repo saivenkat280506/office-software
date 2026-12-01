@@ -3,6 +3,7 @@ Pandoc conversion engine for structured text formats (Markdown, HTML, LaTeX, TXT
 Runs Pandoc CLI in isolated subprocesses with timeouts and warning parsing.
 """
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -26,6 +27,26 @@ class PandocConverter(BaseConverter):
 
     def __init__(self, pandoc_binary: Optional[str] = None):
         self.pandoc_bin = pandoc_binary or shutil.which("pandoc") or "/opt/homebrew/bin/pandoc"
+        self._rtf_reader_supported: Optional[bool] = None
+
+    def _supports_rtf_reader(self) -> bool:
+        """Pandoc only gained an RTF reader in 3.0."""
+        if self._rtf_reader_supported is not None:
+            return self._rtf_reader_supported
+        supported = False
+        try:
+            res = subprocess.run(
+                [self.pandoc_bin, "--version"],
+                capture_output=True, text=True, timeout=10
+            )
+            first_line = (res.stdout or "").splitlines()[0] if res.stdout else ""
+            match = re.search(r"(\d+)\.(\d+)", first_line)
+            if match:
+                supported = int(match.group(1)) >= 3
+        except Exception:
+            supported = False
+        self._rtf_reader_supported = supported
+        return supported
 
     def convert(
         self,
@@ -53,6 +74,8 @@ class PandocConverter(BaseConverter):
         from_format = "gfm-tex_math_dollars-tex_math_gfm"
         if source_format and source_format in self.FORMAT_MAP:
             from_format = self.FORMAT_MAP[source_format]
+        elif source_format == FileFormat.RTF and self._supports_rtf_reader():
+            from_format = "rtf"
         elif input_path.endswith(".md"):
             from_format = "gfm+pipe_tables+strikeout+task_lists-tex_math_dollars-tex_math_gfm"
         elif input_path.endswith((".html", ".htm")):

@@ -317,6 +317,58 @@ ipcMain.handle('convert-pdf-to-docx', async (_event, payload) => {
   }
 });
 
+ipcMain.handle('convert-rtf-to-docx', async (_event, payload) => {
+  try {
+    const { base64, filename } = payload || {};
+    if (!base64) throw new Error('No base64 data provided');
+    const os = require('os');
+    const { execFile } = require('child_process');
+    const tempDir = os.tmpdir();
+    const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const inputRtf = path.join(tempDir, `electron_in_${stamp}.rtf`);
+    const outputDocx = path.join(tempDir, `electron_out_${stamp}.docx`);
+
+    fs.writeFileSync(inputRtf, Buffer.from(base64, 'base64'));
+
+    const candidateBins = [
+      path.resolve(__dirname, '../../conversion_service/.venv/bin/python'),
+      path.resolve(__dirname, '../../conversion_service/.venv/bin/python3'),
+      'python3',
+      'python'
+    ];
+    const pythonBin = candidateBins.find(p => fs.existsSync(p)) || 'python3';
+    const repoRoot = path.resolve(__dirname, '../..');
+
+    return await new Promise((resolve, reject) => {
+      execFile(
+        pythonBin,
+        ['-m', 'conversion_service.cli', inputRtf, outputDocx],
+        { cwd: repoRoot, maxBuffer: 50 * 1024 * 1024 },
+        (error, stdout, stderr) => {
+          try { fs.unlinkSync(inputRtf); } catch (e) {}
+          if (error) {
+            console.error('Electron RTF to DOCX conversion failed:', stderr || stdout || error.message);
+            return reject(new Error(stderr || stdout || error.message));
+          }
+          if (!fs.existsSync(outputDocx)) {
+            return reject(new Error('DOCX output file was not generated'));
+          }
+          const docxBuffer = fs.readFileSync(outputDocx);
+          try { fs.unlinkSync(outputDocx); } catch (e) {}
+          resolve({
+            success: true,
+            docxBase64: docxBuffer.toString('base64'),
+            filename: path.basename(outputDocx)
+          });
+        }
+      );
+    });
+  } catch (err) {
+    console.error('convert-rtf-to-docx error:', err);
+    return { success: false, error: err.message };
+  }
+});
+
 app.whenReady().then(() => {
   createWindow();
 

@@ -9,6 +9,26 @@ interface ObjectRendererProps {
   onSelect: (e: React.MouseEvent) => void;
   onTextChange?: (newText: string) => void;
   isPresentationMode?: boolean;
+  /** Reports that this object entered or left text-editing mode. */
+  onTextEditingChange?: (objectId: string, editing: boolean) => void;
+}
+
+/** Prompt texts a template puts into an empty text box. They are not real
+ *  content: typing must replace them instead of extending them. */
+const PLACEHOLDER_PROMPTS = [
+  'Click to add title',
+  'Click to add subtitle',
+  'Click to add text',
+  'Slide Title Here',
+  'Subtitle or Presenter Information Here',
+  'Double click to edit text'
+];
+
+function isPlaceholderPrompt(text: string | undefined, placeholder?: string): boolean {
+  const current = (text || '').trim();
+  if (!current) return true;
+  if (placeholder && current === placeholder.trim()) return true;
+  return PLACEHOLDER_PROMPTS.includes(current);
 }
 
 export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
@@ -16,7 +36,8 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
   isSelected,
   onSelect,
   onTextChange,
-  isPresentationMode = false
+  isPresentationMode = false,
+  onTextEditingChange
 }) => {
   const {
     type,
@@ -120,6 +141,65 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
   const textboxRef = React.useRef<HTMLDivElement | null>(null);
   const localTextboxRef = React.useRef(text || '');
 
+  // PowerPoint's model: one click selects the object, a second click (or a double click)
+  // enters text editing. Text boxes are only editable while editing, so a click on the
+  // body of a text box can drag the object instead of dropping a caret into it.
+  const [isEditingText, setIsEditingText] = React.useState(false);
+  const textboxEditRef = React.useRef<HTMLDivElement | null>(null);
+  const lastTextClickRef = React.useRef<{ x: number; y: number } | null>(null);
+
+  // Effective type scale: PowerPoint draws the saved normAutofit fontScale as-is.
+  const fitScale = typeof object.textFitScale === 'number' ? object.textFitScale : 1;
+  const lineReduction = typeof object.textLineReduction === 'number' ? object.textLineReduction : 0;
+  const wrapText = object.textWrap !== false;
+  const effectiveFontSize = Math.max(1, (object.fontSize || 18) * fitScale);
+  // The source paragraph may carry its own line pitch (lnSpc). PowerPoint stores
+  // the shape height for that pitch, so using the generic ratio instead made
+  // titles overflow their box and lose their last line.
+  const effectiveLineHeight = typeof object.textLineSpacing === 'number' && object.textLineSpacing > 0
+    ? `${object.textLineSpacing}px`
+    : 1.3 * (1 - lineReduction);
+  // `spAutoFit` shapes grow to fit their text: never clip the text away.
+  const textOverflow = object.textShapeAutoFit ? 'visible' : 'hidden';
+
+  // A `spAutoFit` shape stores the height its text needed in the author's font.
+  // When that font is missing on this machine the text re-wraps into more lines
+  // and would collide with the shape below it, so the text is shrunk to the
+  // stored box instead of overrunning it.
+  const [autoFitScale, setAutoFitScale] = React.useState(1);
+  const autoFitRef = React.useRef({ key: '', scale: 1 });
+  const renderedFontSize = Math.max(1, effectiveFontSize * autoFitScale);
+  const renderedLineHeight = typeof object.textLineSpacing === 'number' && object.textLineSpacing > 0
+    ? `${object.textLineSpacing * autoFitScale}px`
+    : (1.3 * (1 - lineReduction)) * autoFitScale;
+
+  React.useLayoutEffect(() => {
+    const el = textboxRef.current;
+    if (!el) return;
+    const state = autoFitRef.current;
+    const key = `${text}|${effectiveFontSize}|${width}|${wrapText}`;
+    if (state.key !== key) {
+      state.key = key;
+      state.scale = 1;
+      if (autoFitScale !== 1) setAutoFitScale(1);
+    }
+    if (!object.textShapeAutoFit) return;
+
+    const style = window.getComputedStyle(el);
+    const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const available = el.clientHeight - padding;
+    const needed = el.scrollHeight - padding;
+    if (!(available > 0) || !(needed > 0) || needed <= available + 1) return;
+
+    // Only ever shrink for the same content, otherwise the text would oscillate
+    // between two line counts.
+    const next = Math.max(0.5, available / needed);
+    if (next < state.scale - 0.01) {
+      state.scale = next;
+      setAutoFitScale(next);
+    }
+  }, [text, effectiveFontSize, width, wrapText, object.textShapeAutoFit, autoFitScale]);
+
   React.useEffect(() => {
     localShapeTextRef.current = text || '';
     localTextboxRef.current = text || '';
@@ -133,8 +213,50 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
       } else if (localTextboxRef.current !== text) {
         onTextChange?.(localTextboxRef.current);
       }
+      if (isEditingText) {
+        setIsEditingText(false);
+        onTextEditingChange?.(object.id, false);
+      }
     }
-  }, [isSelected, isEditingShapeText]);
+  }, [isSelected, isEditingShapeText, isEditingText]);
+
+  // Entering text editing: focus the editable node and place the caret where the user
+  // clicked, falling back to the end of the text.
+  React.useEffect(() => {
+    if (!isEditingText || !textboxEditRef.current) return;
+    const host = textboxEditRef.current;
+    host.focus();
+    try {
+      const click = lastTextClickRef.current;
+      const range = document.createRange();
+      // A box that still holds its prompt is not real content yet. Select the
+      // whole prompt so the first typed characters replace it, the way
+      // PowerPoint replaces a placeholder prompt.
+      if (isPlaceholderPrompt(text, object.placeholder)) {
+        range.selectNodeContents(host);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        return;
+      }
+      if (click) {
+        const caret = (document as any).caretRangeFromPoint?.(click.x, click.y);
+        if (caret) {
+          range.setStart(caret.startContainer, caret.startOffset);
+          range.collapse(true);
+        }
+      }
+      if (range.startContainer === host && range.startOffset === 0 && !click) {
+        range.selectNodeContents(host);
+        range.collapse(false);
+      }
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    } catch {
+      // Selection is best-effort; the text is still editable.
+    }
+  }, [isEditingText]);
 
   React.useEffect(() => {
     if (isEditingShapeText && textEditRef.current) {
@@ -163,9 +285,17 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
         }
       }}
       onDoubleClick={(e) => {
-        if (!isPresentationMode && type === 'shape' && !iconId) {
+        if (isPresentationMode) return;
+        if (type === 'shape' && !iconId) {
           e.stopPropagation();
           setIsEditingShapeText(true);
+          return;
+        }
+        if (type === 'textbox') {
+          e.stopPropagation();
+          lastTextClickRef.current = { x: e.clientX, y: e.clientY };
+          setIsEditingText(true);
+          onTextEditingChange?.(object.id, true);
         }
       }}
     >
@@ -210,14 +340,15 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
                 backgroundColor: 'rgba(0, 0, 0, 0.25)',
                 borderRadius: 3,
                 color: fontColor || '#ffffff',
-                fontSize: fontSize || 16,
+                fontSize: renderedFontSize,
                 fontFamily: fontFamily || 'Segoe UI, Aptos, sans-serif',
                 fontWeight: fontWeight || '600',
                 fontStyle: fontStyle || 'normal',
                 textDecoration: (object as any).textDecoration || 'none',
-                lineHeight: 1.25,
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
+                lineHeight: renderedLineHeight,
+                whiteSpace: wrapText ? 'pre-wrap' : 'pre',
+                wordBreak: wrapText ? 'break-word' : 'normal',
+                padding: object.textPadding,
                 cursor: 'text',
                 zIndex: 10
               }}
@@ -235,14 +366,16 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
                   justifyContent: 'center',
                   textAlign: textAlign || 'center',
                   color: fontColor || '#ffffff',
-                  fontSize: fontSize || 16,
+                  fontSize: renderedFontSize,
                   fontFamily: fontFamily || 'Segoe UI, Aptos, sans-serif',
                   fontWeight: fontWeight || '600',
                   fontStyle: fontStyle || 'normal',
                   textDecoration: (object as any).textDecoration || 'none',
-                  lineHeight: 1.25,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
+                  lineHeight: renderedLineHeight,
+                  whiteSpace: wrapText ? 'pre-wrap' : 'pre',
+                  wordBreak: wrapText ? 'break-word' : 'normal',
+                  overflow: textOverflow,
+                  padding: object.textPadding,
                   pointerEvents: 'none',
                   userSelect: 'none',
                   zIndex: 5
@@ -257,8 +390,11 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
 
       {type === 'textbox' && (
         <div
-          ref={textboxRef}
-          contentEditable={!isPresentationMode}
+          ref={(el) => {
+            textboxRef.current = el;
+            textboxEditRef.current = el;
+          }}
+          contentEditable={isEditingText && !isPresentationMode}
           suppressContentEditableWarning
           data-placeholder={object.placeholder || 'Click to add text'}
           onPaste={(e) => {
@@ -269,15 +405,7 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
           }}
           onFocus={(e) => {
             const current = e.currentTarget.innerText.trim();
-            const isPlaceholder = !current || current === object.placeholder || [
-              'Click to add title',
-              'Click to add subtitle',
-              'Click to add text',
-              'Slide Title Here',
-              'Subtitle or Presenter Information Here',
-              'Double click to edit text'
-            ].includes(current);
-            if (isPlaceholder) {
+            if (isPlaceholderPrompt(current, object.placeholder)) {
               try {
                 const sel = window.getSelection();
                 const range = document.createRange();
@@ -292,12 +420,24 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
           onInput={(e) => {
             localTextboxRef.current = e.currentTarget.innerText;
           }}
-          onBlur={(e) => onTextChange && onTextChange(e.currentTarget.innerText)}
+          onBlur={(e) => {
+            setIsEditingText(false);
+            onTextEditingChange?.(object.id, false);
+            onTextChange && onTextChange(e.currentTarget.innerText);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              setIsEditingText(false);
+              onTextEditingChange?.(object.id, false);
+              onTextChange?.(localTextboxRef.current);
+            }
+          }}
           style={{
             width: '100%',
             height: '100%',
             outline: 'none',
-            fontSize: fontSize || 18,
+            fontSize: renderedFontSize,
             fontFamily: fontFamily || 'Segoe UI, Aptos, sans-serif',
             color: fontColor || '#242424',
             fontWeight: fontWeight || 'normal',
@@ -307,12 +447,13 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
             display: 'flex',
             flexDirection: 'column',
             justifyContent: object.verticalAlign === 'middle' ? 'center' : object.verticalAlign === 'bottom' ? 'flex-end' : 'flex-start',
-            lineHeight: 1.3,
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-            overflow: 'hidden',
-            padding: '4px 6px',
-            cursor: isPresentationMode ? 'default' : 'text'
+            lineHeight: renderedLineHeight,
+            whiteSpace: wrapText ? 'pre-wrap' : 'pre',
+            wordBreak: wrapText ? 'break-word' : 'normal',
+            overflow: textOverflow,
+            padding: object.textPadding || '4px 6px',
+            userSelect: isEditingText ? 'text' : 'none',
+            cursor: isPresentationMode ? 'default' : isEditingText ? 'text' : 'default'
           }}
         >
           {text}

@@ -50,6 +50,12 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const latestObjRef = useRef<SlideObject | null>(null);
   const hasMovedRef = useRef<boolean>(false);
 
+  // After a drag the browser fires a `click` on the nearest common ancestor of the
+  // press and the release. The object has moved away from under the cursor, so that
+  // click lands on the slide canvas and would deselect the object the user just
+  // moved. PowerPoint keeps the object selected, so the deselect is suppressed.
+  const suppressCanvasDeselectRef = useRef<boolean>(false);
+
   // Smart-guide lines shown while an object snaps to slide/object edges or centers
   const [snapLines, setSnapLines] = useState<{ x: number | null; y: number | null }>({ x: null, y: null });
 
@@ -224,6 +230,10 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       // If object actually changed, commit single final snapshot to history
       if (hasMovedRef.current && latestObjRef.current) {
         onUpdateObject(latestObjRef.current, true);
+        suppressCanvasDeselectRef.current = true;
+        // Safety net: if no click follows (e.g. the pointer left the window) the
+        // suppression must not leak into the next click.
+        window.setTimeout(() => { suppressCanvasDeselectRef.current = false; }, 0);
       }
       setIsInteracting(null);
       setActiveHandle(null);
@@ -244,6 +254,10 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     <div 
       className="ppt-canvas-container"
       onClick={(e) => {
+        if (suppressCanvasDeselectRef.current) {
+          suppressCanvasDeselectRef.current = false;
+          return;
+        }
         const target = e.target as HTMLElement;
         if (target.classList.contains('ppt-canvas-container') || target.classList.contains('ppt-slide-canvas') || target === containerRef.current) {
           onSelectObject(null);

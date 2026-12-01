@@ -964,18 +964,70 @@ export async function exportWordToDocx(doc: WordDocument): Promise<Blob> {
   return await Packer.toBlob(docxDocument);
 }
 
+type DocxStyleInfo = { name: string; sizePt?: number; color?: string };
+
+/**
+ * Reads the heading and Title sizes a document defines in word/styles.xml.
+ * Without this the canvas falls back to its own generic heading sizes, so a
+ * document whose Heading 1 is 14pt would render at the canvas default instead of
+ * the size the author chose.
+ */
+function parseDocxStyles(stylesXml: string | undefined | null): Map<string, DocxStyleInfo> {
+  const styles = new Map<string, DocxStyleInfo>();
+  if (!stylesXml) return styles;
+
+  const blocks = stylesXml.match(/<w:style\b[\s\S]*?<\/w:style>/g) || [];
+  const raw = new Map<string, { name: string; sizePt?: number; color?: string; basedOn?: string }>();
+
+  blocks.forEach(block => {
+    const idMatch = block.match(/<w:style\b[^>]*w:styleId="([^"]+)"/);
+    if (!idMatch) return;
+    const id = idMatch[1];
+    const nameMatch = block.match(/<w:name\s+[^>]*w:val="([^"]+)"/);
+    const sizeMatch = block.match(/<w:sz\s+[^>]*w:val="(\d+)"/);
+    const colorMatch = block.match(/<w:color\s+[^>]*w:val="([0-9A-Fa-f]{6})"/);
+    const basedOnMatch = block.match(/<w:basedOn\s+[^>]*w:val="([^"]+)"/);
+    raw.set(id, {
+      name: nameMatch ? nameMatch[1].trim().toLowerCase() : id.toLowerCase(),
+      sizePt: sizeMatch ? Number(sizeMatch[1]) / 2 : undefined,
+      color: colorMatch ? `#${colorMatch[1]}` : undefined,
+      basedOn: basedOnMatch ? basedOnMatch[1] : undefined,
+    });
+  });
+
+  // Resolve a single level of basedOn inheritance (Word's built-in headings inherit
+  // their size from the "Normal" style or from the theme defaults).
+  raw.forEach((info, id) => {
+    const style: DocxStyleInfo = { name: info.name };
+    if (info.sizePt !== undefined) {
+      style.sizePt = info.sizePt;
+    } else if (info.basedOn) {
+      const parent = raw.get(info.basedOn);
+      if (parent?.sizePt !== undefined) style.sizePt = parent.sizePt;
+    }
+    if (info.color !== undefined) style.color = info.color;
+    styles.set(id, style);
+  });
+
+  return styles;
+}
+
 export async function importDocxFile(file: File): Promise<ImportedDocx> {
   const arrayBuffer = await file.arrayBuffer();
   let settings: WordPageSettings = { ...DEFAULT_WORD_PAGE_SETTINGS, margins: { ...DEFAULT_WORD_PAGE_SETTINGS.margins } };
 
   // 1. Extract raw OpenXML paragraph alignments and page breaks from word/document.xml
   const paragraphAlignments: Array<{ textSnippet: string; align: 'center' | 'right' | 'justify' | 'left' }> = [];
+  // Headings and the Title style, with the size the document itself defines.
+  const paragraphStyles: Array<{ textSnippet: string; name: string; sizePt?: number; color?: string }> = [];
   const breakSnippets: string[] = [];
   try {
     const zip = await JSZip.loadAsync(arrayBuffer);
     const docXmlStr = await zip.file('word/document.xml')?.async('text');
     if (docXmlStr) {
       settings = parseDocxPageSettings(docXmlStr);
+      const stylesXml = await zip.file('word/styles.xml')?.async('text');
+      const docxStyles = parseDocxStyles(stylesXml);
       const pMatches = docXmlStr.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
       for (const pXml of pMatches) {
         const jcMatch = pXml.match(/<w:jc\s+[^>]*w:val="([^"]+)"/);
@@ -988,10 +1040,20 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
         }
         const textRuns = Array.from(pXml.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)).map(m => m[1]).join('').trim();
         if (textRuns) {
+          const snippet = textRuns.slice(0, 40).toLowerCase().replace(/\s+/g, ' ');
           paragraphAlignments.push({
-            textSnippet: textRuns.slice(0, 40).toLowerCase().replace(/\s+/g, ' '),
+            textSnippet: snippet,
             align
           });
+
+          // Carry the document's own heading/Title formatting.
+          const pStyleMatch = pXml.match(/<w:pStyle\s+[^>]*w:val="([^"]+)"/);
+          if (pStyleMatch) {
+            const info = docxStyles.get(pStyleMatch[1]);
+            if (info && (info.sizePt !== undefined || /(^|\s)title(\s|$)/i.test(info.name) || /^heading\s*[1-9]$/i.test(info.name))) {
+              paragraphStyles.push({ textSnippet: snippet, name: info.name, sizePt: info.sizePt, color: info.color });
+            }
+          }
         }
       }
 
@@ -1005,8 +1067,13 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
       // All section breaks except the trailing one at the very end of the document body
       allSectMatches.slice(0, -1).forEach(idx => {
         const beforeXml = docXmlStr.slice(Math.max(0, idx - 1500), idx);
-        const textMatches = Array.from(beforeXml.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g));
-        const lastWord = textMatches.slice(-2).map(m => m[1]).join(' ').trim();
+        const textMatches = Array.from(beforeXml.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g))
+          .map(m => m[1])
+          .filter(t => t.trim());
+        // Anchor on the paragraph immediately before the break. Joining the last two
+        // runs produced a snippet that also matched an earlier block, which put the
+        // break one block too early.
+        const lastWord = textMatches.length ? textMatches[textMatches.length - 1].trim() : '';
         if (lastWord) {
           breakSnippets.push(lastWord.toLowerCase().replace(/\s+/g, ' '));
         }
@@ -1075,6 +1142,39 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
             el.setAttribute('style', `${currentStyle ? currentStyle + '; ' : ''}text-align: ${matchedAlign};`);
           }
         });
+
+        // Restore the document's own heading sizes and the Title style.
+        if (paragraphStyles.length > 0) {
+          const styledBlocks = Array.from(container.querySelectorAll('p, h1, h2, h3, h4, h5, h6'));
+          styledBlocks.forEach(el => {
+            const rawElText = (el.textContent || '').trim();
+            if (!rawElText) return;
+            const match = paragraphStyles.find(s => isMatchingSnippet(rawElText, s.textSnippet));
+            if (!match) return;
+
+            const isTitle = /(^|\s)title(\s|$)/i.test(match.name);
+            let target: HTMLElement = el as HTMLElement;
+
+            // Mammoth renders the Word "Title" style as a plain paragraph. Promote it
+            // to a heading so it gets the document Title look instead of body text.
+            if (isTitle && el.tagName.toLowerCase() !== 'h1') {
+              const h1 = docDom.createElement('h1');
+              while (el.firstChild) h1.appendChild(el.firstChild);
+              Array.from(el.attributes).forEach(attr => h1.setAttribute(attr.name, attr.value));
+              el.replaceWith(h1);
+              target = h1;
+            }
+            if (isTitle) target.classList.add('office-doc-title');
+
+            const styleBits: string[] = [];
+            if (match.sizePt) styleBits.push(`font-size: ${match.sizePt}pt;`);
+            if (match.color && !isTitle) styleBits.push(`color: ${match.color};`);
+            if (styleBits.length > 0) {
+              const currentStyle = target.getAttribute('style') || '';
+              target.setAttribute('style', `${currentStyle ? currentStyle + '; ' : ''}${styleBits.join(' ')}`);
+            }
+          });
+        }
 
         // Restore and normalize table alignments & styling
         const tables = container.querySelectorAll('table');
@@ -1149,7 +1249,11 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
           }
         });
 
-        // Insert explicit page breaks matching document sections
+        // Insert explicit page breaks matching document sections.
+        // The marker has to be the EXPLICIT variant: the canvas strips every
+        // `office-page-break` div as a soft break before it paginates, so a real
+        // Word page break marked that way was silently ignored and the document
+        // never split into pages.
         if (breakSnippets.length > 0) {
           const allBlocks = Array.from(container.querySelectorAll('p, table, h1, h2, h3, h4, h5, h6, blockquote'));
           breakSnippets.forEach(snippet => {
@@ -1157,12 +1261,24 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
               const bText = (b.textContent || '').toLowerCase().replace(/\s+/g, ' ');
               return isMatchingSnippet(bText, snippet);
             });
-            if (found && !found.nextElementSibling?.classList.contains('office-page-break')) {
-              const breakEl = docDom.createElement('div');
-              breakEl.className = 'office-page-break';
-              breakEl.setAttribute('style', 'page-break-after: always; height: 1px;');
-              found.after(breakEl);
+            if (!found) return;
+
+            // Hoist the break to the top level. A break left inside a table cell can
+            // never be honoured: the canvas paginates top-level blocks, and a break
+            // inside a cell would cut the table in half.
+            let anchor: Element = found;
+            while (anchor.parentElement && anchor.parentElement !== container) {
+              anchor = anchor.parentElement;
             }
+            const next = anchor.nextElementSibling;
+            if (next && (next.classList.contains('office-explicit-page-break') || next.getAttribute('data-explicit-break') === '1')) {
+              return;
+            }
+            const breakEl = docDom.createElement('div');
+            breakEl.className = 'office-explicit-page-break';
+            breakEl.setAttribute('data-explicit-break', '1');
+            breakEl.setAttribute('style', 'page-break-after: always; display: none;');
+            anchor.after(breakEl);
           });
         }
 

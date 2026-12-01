@@ -195,6 +195,20 @@ export interface SlideObject {
   fontStyle?: string;
   textAlign?: 'left' | 'center' | 'right' | 'justify';
   verticalAlign?: 'top' | 'middle' | 'bottom';
+  // PowerPoint text-body behaviour carried over from the source file.
+  // textFitScale: normAutofit fontScale (0.1..1) — PowerPoint draws the saved scale as-is.
+  textFitScale?: number;
+  // textLineReduction: normAutofit lnSpcReduction (0..0.2) applied to the line pitch.
+  textLineReduction?: number;
+  // textWrap: false when the source bodyPr says wrap="none" (the text must not wrap).
+  textWrap?: boolean;
+  // textPadding: CSS padding shorthand derived from the source bodyPr insets.
+  textPadding?: string;
+  // textLineSpacing: the paragraph's own line pitch in canvas pixels (lnSpc).
+  textLineSpacing?: number;
+  // textShapeAutoFit: the source shape resizes itself to its text (spAutoFit),
+  // so the text must never be clipped by the stored box height.
+  textShapeAutoFit?: boolean;
   
   // Shape specific
   shapeType?: ShapeType;

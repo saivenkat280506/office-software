@@ -28,6 +28,7 @@ class ConversionMethod(str, Enum):
     PASSTHROUGH = "passthrough"
     FALLBACK_PANDOC = "fallback_pandoc"
     PDF2DOCX = "pdf2docx"
+    RTF_NATIVE = "rtf_native"
     MANUAL_REVIEW = "manual_review"
 
 

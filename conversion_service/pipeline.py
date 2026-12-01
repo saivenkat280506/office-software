@@ -34,6 +34,7 @@ from .converters.libreoffice_converter import LibreOfficeConverter
 from .converters.ocr_converter import OcrConverter
 from .converters.passthrough_converter import PassthroughConverter
 from .converters.pdf2docx_converter import Pdf2DocxConverter
+from .converters.rtf_converter import RtfConverter
 from .converters.base import ExecutionReport
 
 from .postprocessing.docx_cleanup import postprocess_docx
@@ -51,6 +52,7 @@ class ConversionPipeline:
         self.ocr_converter = OcrConverter()
         self.passthrough_converter = PassthroughConverter()
         self.pdf2docx_converter = Pdf2DocxConverter()
+        self.rtf_converter = RtfConverter()
 
     def convert(
         self,
@@ -280,10 +282,28 @@ class ConversionPipeline:
 
             # Route 5: ODT, RTF -> LibreOffice headless with Pandoc fallback
             elif fmt in (FileFormat.ODT, FileFormat.RTF):
-                conversion_method_used = ConversionMethod.LIBREOFFICE_HEADLESS.value
-                exec_report = self.libreoffice_converter.convert(
-                    preprocessed_input_path, output_docx_path, options, source_format=fmt
-                )
+                if fmt == FileFormat.RTF:
+                    # Native RTF parser first: it keeps the paragraph alignment
+                    # (\qc, \qr, \qj) that both LibreOffice and Pandoc drop.
+                    conversion_method_used = ConversionMethod.RTF_NATIVE.value
+                    exec_report = self.rtf_converter.convert(
+                        preprocessed_input_path, output_docx_path, options, source_format=fmt
+                    )
+                    if exec_report.success and not exec_report.fallback_recommended:
+                        pass
+                    else:
+                        fallback_triggered = True
+                        fallback_reason = exec_report.fallback_reason or "Native RTF conversion failed"
+                        warnings_accumulated.append(f"Primary method (rtf_native) failed: {fallback_reason}. Retrying with LibreOffice...")
+                        conversion_method_used = ConversionMethod.LIBREOFFICE_HEADLESS.value
+                        exec_report = self.libreoffice_converter.convert(
+                            preprocessed_input_path, output_docx_path, options, source_format=fmt
+                        )
+                else:
+                    conversion_method_used = ConversionMethod.LIBREOFFICE_HEADLESS.value
+                    exec_report = self.libreoffice_converter.convert(
+                        preprocessed_input_path, output_docx_path, options, source_format=fmt
+                    )
 
                 if not exec_report.success or exec_report.fallback_recommended:
                     fallback_triggered = True

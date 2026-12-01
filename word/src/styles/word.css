@@ -401,30 +401,64 @@
   outline: none;
 }
 
+/* Word built-in heading styles (sizes/weights/colours match Word's defaults) */
+
 .word-editor-body h1 {
-  font-size: 24pt;
-  font-weight: 700;
-  color: #185abd;
+  font-size: 16pt;
+  font-weight: 600;
+  color: #2f5496;
   margin-top: 16px;
   margin-bottom: 8px;
-  border-bottom: 1px solid #e2e8f0;
-  padding-bottom: 4px;
+}
+
+/* Word "Title" style — imported as <h1 class="office-doc-title"> */
+.word-editor-body h1.office-doc-title {
+  font-size: 28pt;
+  font-weight: 300;
+  color: #1f3763;
+  margin-top: 0;
+  margin-bottom: 12px;
+  border-bottom: none;
 }
 
 .word-editor-body h2 {
-  font-size: 18pt;
+  font-size: 13pt;
   font-weight: 600;
-  color: #1e3a8a;
+  color: #2f5496;
   margin-top: 14px;
   margin-bottom: 6px;
 }
 
 .word-editor-body h3 {
-  font-size: 14pt;
+  font-size: 12pt;
   font-weight: 600;
-  color: #1f2937;
+  color: #1f3763;
   margin-top: 12px;
   margin-bottom: 4px;
+}
+
+.word-editor-body h4 {
+  font-size: 11pt;
+  font-weight: 600;
+  color: #1f3763;
+  margin-top: 10px;
+  margin-bottom: 4px;
+}
+
+.word-editor-body h5 {
+  font-size: 10pt;
+  font-weight: 600;
+  color: #1f3763;
+  margin-top: 8px;
+  margin-bottom: 4px;
+}
+
+.word-editor-body h6 {
+  font-size: 10pt;
+  font-weight: 600;
+  color: #1f3763;
+  margin-top: 8px;
+  margin-bottom: 2px;
 }
 
 .word-editor-body p {

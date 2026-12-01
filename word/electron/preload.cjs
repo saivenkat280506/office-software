@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('file-opened', listener);
     return () => ipcRenderer.removeListener('file-opened', listener);
   },
-  convertPdfToDocx: (payload) => ipcRenderer.invoke('convert-pdf-to-docx', payload)
+  convertPdfToDocx: (payload) => ipcRenderer.invoke('convert-pdf-to-docx', payload),
+  convertRtfToDocx: (payload) => ipcRenderer.invoke('convert-rtf-to-docx', payload)
 });
 

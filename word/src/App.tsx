@@ -9,6 +9,7 @@ import {
 import { importDocxFile } from './services/docxService';
 import { promptOpenFile } from './services/fileOps';
 import { convertPdfToWord } from './services/pdfToWordService';
+import { convertRtfToWord } from './services/rtfToWordService';
 import { convertMarkdownToWord } from './services/markdownToWordService';
 import { WordApp } from './components/WordApp';
 import { WordLogoIcon } from './components/WordIcons';
@@ -227,7 +228,64 @@ export const App: React.FC = () => {
       } catch (err) {
         console.error('Failed to parse HTML file', err);
       }
-    } else if (fileName.endsWith('.txt') || fileName.endsWith('.rtf')) {
+    } else if (fileName.endsWith('.rtf')) {
+      // RTF carries alignment and character formatting. Converting it to DOCX
+      // first keeps that; a plain text import showed the raw control words.
+      let converted: Awaited<ReturnType<typeof convertRtfToWord>> | null = null;
+      try {
+        converted = await convertRtfToWord(file);
+      } catch (err) {
+        console.warn('RTF conversion engine unavailable, falling back to text import', err);
+      }
+
+      if (converted) {
+        const newWordDoc: WordDocument = {
+          meta: {
+            id: 'word_' + Date.now(),
+            title: converted.title || name.replace(/\.[^/.]+$/, ''),
+            type: 'word',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            wordCount: converted.wordCount
+          },
+          content: {
+            settings: converted.settings || {
+              size: 'Letter',
+              orientation: 'portrait',
+              margins: { top: 1, bottom: 1, left: 1, right: 1 }
+            },
+            html: converted.html,
+            rawText: converted.rawText
+          }
+        };
+        await saveDocument(newWordDoc);
+        activateLoadedDoc(newWordDoc);
+      } else {
+        const text = await file.text();
+        const paragraphs = text.split(/\r?\n/).map(line => `<p>${line.trim() || '<br>'}</p>`).join('');
+        const newWordDoc: WordDocument = {
+          meta: {
+            id: 'word_' + Date.now(),
+            title: name.replace(/\.[^/.]+$/, ''),
+            type: 'word',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            wordCount: text.trim().split(/\s+/).filter(Boolean).length
+          },
+          content: {
+            settings: {
+              size: 'Letter',
+              orientation: 'portrait',
+              margins: { top: 1, bottom: 1, left: 1, right: 1 }
+            },
+            html: paragraphs,
+            rawText: text
+          }
+        };
+        await saveDocument(newWordDoc);
+        activateLoadedDoc(newWordDoc);
+      }
+    } else if (fileName.endsWith('.txt')) {
       try {
         const text = await file.text();
         const paragraphs = text.split(/\r?\n/).map(line => `<p>${line.trim() || '<br>'}</p>`).join('');

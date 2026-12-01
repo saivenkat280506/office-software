@@ -3,6 +3,7 @@ LibreOffice headless conversion engine for PDF (text-based), ODT, and RTF.
 Runs soffice in isolated subprocesses with dedicated user profiles to prevent lockfile conflicts.
 """
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -31,7 +32,23 @@ class LibreOfficeConverter(BaseConverter):
         self.soffice_bin = next((p for p in candidate_paths if p and os.path.exists(p)), None)
 
     def is_available(self) -> bool:
-        return self.soffice_bin is not None and os.path.exists(self.soffice_bin)
+        if not self.soffice_bin or not os.path.exists(self.soffice_bin):
+            return False
+        if not os.access(self.soffice_bin, os.X_OK):
+            return False
+        # Homebrew installs a shim that simply execs the real binary. When the
+        # app bundle is missing the shim still exists, so every conversion would
+        # fail with "No output file produced" instead of using a fallback.
+        try:
+            with open(self.soffice_bin, "rb") as handle:
+                head = handle.read(1024)
+            if head.startswith(b"#!"):
+                match = re.search(rb'exec\s+"([^"]+)"', head)
+                if match and not os.path.exists(match.group(1).decode("utf-8", "replace")):
+                    return False
+        except OSError:
+            return False
+        return True
 
     def convert(
         self,

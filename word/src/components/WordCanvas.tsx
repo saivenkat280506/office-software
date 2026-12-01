@@ -9,6 +9,15 @@ import { WordTableTools } from './WordTableTools';
 export const PAGE_BREAK_MARKER = '<div class="office-page-break" style="page-break-after: always; display: none;"></div>';
 export const EXPLICIT_PAGE_BREAK_MARKER = '<div class="office-explicit-page-break" data-explicit-break="1" style="page-break-after: always; display: none;"></div>';
 
+/** Hidden page-break markers cannot host a caret and must be skipped when the
+ *  editor places one at the start or end of a page. */
+function isPageBreakMarker(el: Element | null): boolean {
+  if (!el) return false;
+  return el.classList.contains('office-page-break') ||
+    el.classList.contains('office-explicit-page-break') ||
+    el.getAttribute('data-explicit-break') === '1';
+}
+
 export interface WordCanvasHandle {
   insertBlankPage: () => void;
   insertPageBreak: () => void;
@@ -634,27 +643,45 @@ export function splitHtmlIntoPages(fullHtml: string, printableHeight: number = 8
   const softBreakRegex = /<div[^>]*class="[^"]*office-page-break[^"]*"[^>]*>[\s\S]*?<\/div>/gi;
   const flowHtml = fullHtml.replace(softBreakRegex, '');
 
-  const breakRegex = /(?:<div[^>]*class="[^"]*office-explicit-page-break[^"]*"[^>]*>[\s\S]*?<\/div>|<div[^>]*data-explicit-break="1"[^>]*>[\s\S]*?<\/div>|<!--\s*office-page-break\s*-->)/gi;
-  
-  const rawSections = breakRegex.test(flowHtml)
-    ? flowHtml.split(breakRegex).map(s => s.trim()).filter(Boolean)
-    : [flowHtml];
+  // A hard break must survive every re-pagination round trip. The canvas rebuilds
+  // the document from the page editors' innerHTML, so the marker has to stay
+  // attached to the page it terminates instead of being consumed by the split.
+  const breakRegex = /(<div[^>]*class="[^"]*office-explicit-page-break[^"]*"[^>]*>[\s\S]*?<\/div>|<div[^>]*data-explicit-break="1"[^>]*>[\s\S]*?<\/div>|<!--\s*office-page-break\s*-->)/gi;
 
-  if (rawSections.length === 0) {
-    return ['<p><br></p>'];
+  // Split into segments, keeping each marker with the segment it terminates.
+  const segments: Array<{ html: string; marker: string }> = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  breakRegex.lastIndex = 0;
+  while ((match = breakRegex.exec(flowHtml)) !== null) {
+    segments.push({ html: flowHtml.slice(cursor, match.index), marker: match[0] });
+    cursor = match.index + match[0].length;
   }
+  segments.push({ html: flowHtml.slice(cursor), marker: '' });
 
   const finalPages: string[] = [];
-  for (let sectionHtml of rawSections) {
-    // Exact-layout pages (converted PDFs) carry their own fixed geometry and must not be re-flowed
-    if (sectionHtml.includes('data-office-exact="1"') || sectionHtml.includes('office-pdf-exact')) {
-      finalPages.push(sectionHtml);
+  for (const segment of segments) {
+    const sectionHtml = segment.html.trim();
+
+    if (!sectionHtml) {
+      // A break with no content still has to stay attached to the page before it.
+      if (segment.marker && finalPages.length > 0) {
+        finalPages[finalPages.length - 1] += segment.marker;
+      }
       continue;
     }
-    if (!sectionHtml.trim()) continue;
+
+    // Exact-layout pages (converted PDFs) carry their own fixed geometry and must not be re-flowed
+    if (sectionHtml.includes('data-office-exact="1"') || sectionHtml.includes('office-pdf-exact')) {
+      finalPages.push(sectionHtml + segment.marker);
+      continue;
+    }
 
     // Paginate flow sections to fit within printableHeight
     const subPages = paginateSection(sectionHtml, printableHeight);
+    if (subPages.length > 0 && segment.marker) {
+      subPages[subPages.length - 1] += segment.marker;
+    }
     finalPages.push(...subPages);
   }
 
@@ -907,10 +934,15 @@ export const WordCanvas = forwardRef<WordCanvasHandle, WordCanvasProps>(({
     // has not changed. This was previously skipped because the HTML matched
     // lastSentHtmlRef, leaving the editor visually stale after Layout actions.
     if (layoutChanged) {
+      // A different document was loaded (its html no longer matches what this
+      // canvas last sent), so the incoming html wins over the live editors.
+      const incomingDocument = html !== lastSentHtmlRef.current;
       const livePageHtml = pageEditorsRef.current.filter(Boolean).map(editor => editor!.innerHTML);
-      const sourceHtml = livePageHtml.length > 0
-        ? livePageHtml.join('')
-        : (pagesRef.current.length > 0 ? pagesRef.current.join('') : html);
+      const sourceHtml = incomingDocument
+        ? html
+        : (livePageHtml.length > 0
+          ? livePageHtml.join('')
+          : (pagesRef.current.length > 0 ? pagesRef.current.join('') : html));
       const newPages = splitHtmlIntoPages(sourceHtml, printableHeight);
       pagesRef.current = newPages;
       setPages(newPages);
@@ -1014,10 +1046,20 @@ export const WordCanvas = forwardRef<WordCanvasHandle, WordCanvasProps>(({
       }
 
       if (atEnd) {
-        let lastEl = editor.lastElementChild as HTMLElement;
+        let lastEl = editor.lastElementChild as HTMLElement | null;
+        // Skip trailing page-break markers: they are hidden and cannot hold a caret.
+        while (lastEl && isPageBreakMarker(lastEl)) {
+          const prev = lastEl.previousElementSibling as HTMLElement | null;
+          if (!prev) break;
+          lastEl = prev;
+        }
         if (!lastEl) {
-          editor.innerHTML = '<p><br></p>';
-          lastEl = editor.lastElementChild as HTMLElement;
+          const newP = document.createElement('p');
+          newP.innerHTML = '<br>';
+          const marker = editor.lastElementChild;
+          if (marker) editor.insertBefore(newP, marker);
+          else editor.appendChild(newP);
+          lastEl = newP;
         }
 
         // If the last element is non-text block (table, img, hr, exact-pdf), append a paragraph so user can type
@@ -1045,10 +1087,18 @@ export const WordCanvas = forwardRef<WordCanvasHandle, WordCanvasProps>(({
         }
       } else {
         // At start of page
-        let firstEl = editor.firstElementChild as HTMLElement;
+        let firstEl = editor.firstElementChild as HTMLElement | null;
+        // Skip leading page-break markers for the same reason as trailing ones.
+        while (firstEl && isPageBreakMarker(firstEl)) {
+          const next = firstEl.nextElementSibling as HTMLElement | null;
+          if (!next) break;
+          firstEl = next;
+        }
         if (!firstEl) {
-          editor.innerHTML = '<p><br></p>';
-          firstEl = editor.firstElementChild as HTMLElement;
+          const newP = document.createElement('p');
+          newP.innerHTML = '<br>';
+          editor.insertBefore(newP, editor.firstElementChild);
+          firstEl = newP;
         }
         let targetNode: Node = firstEl;
         while (targetNode.firstChild) {

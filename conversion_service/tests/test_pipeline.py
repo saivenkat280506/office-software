@@ -166,7 +166,7 @@ Energy-momentum relation: $E^2 = (pc)^2 + (m_0c^2)^2$.
         self.assertTrue(any("equation" in a.lower() for a in result.report.approximations_or_dropped))
 
     def test_05_rtf_conversion_with_libreoffice(self):
-        """Test RTF document conversion via LibreOffice headless."""
+        """Test RTF document conversion (native parser, LibreOffice or Pandoc)."""
         rtf_content = r"""{\rtf1\ansi\deff0
 {\fonttbl{\f0\fnil\fcharset0 Arial;}}
 {\colortbl ;\red0\green0\blue128;}
@@ -185,7 +185,7 @@ This document details the system requirements.\par
 
         self.assertTrue(result.success, f"RTF conversion failed: {result.error_message}")
         self.assertEqual(result.report.source_format, "rtf")
-        self.assertIn(result.report.conversion_method, ["libreoffice_headless", "fallback_pandoc"])
+        self.assertIn(result.report.conversion_method, ["rtf_native", "libreoffice_headless", "fallback_pandoc"])
         self.assertGreaterEqual(result.report.fidelity_score, 65.0)
 
     def test_06_scanned_pdf_ocr_conversion(self):
