@@ -49,6 +49,14 @@ class Pdf2DocxConverter(BaseConverter):
         try:
             from pdf2docx import Converter
 
+            # pdf2docx 0.5.x reconstructs a span by joining rawdict character
+            # strings. PyMuPDF synthesizes spaces for get_text('text'), but
+            # rawdict omits them when the PDF encodes word spacing as TJ
+            # positioning adjustments. Restore those word boundaries from the
+            # measured glyph boxes before pdf2docx writes runs to DOCX.
+            from .pdf_text_spacing import restore_pdf2docx_word_spacing
+            restore_pdf2docx_word_spacing()
+
             os.makedirs(os.path.dirname(os.path.abspath(output_docx_path)), exist_ok=True)
 
             cv = Converter(input_path, password=options.password)

@@ -128,10 +128,12 @@ function estimateBlockHeight(child: Element): number {
   const innerImg = child.querySelector('img');
   if (innerImg) {
     const inlineH = parseFloat((innerImg as HTMLElement).style.height || innerImg.getAttribute('height') || '');
-    const imgH = !Number.isNaN(inlineH) && inlineH > 0 ? inlineH : 260;
-    const captionEl = child.querySelector('p, span, figcaption');
-    const captionH = captionEl && captionEl !== innerImg ? 40 : 0;
-    return imgH + captionH + 36;
+    const naturalH = innerImg instanceof HTMLImageElement && innerImg.naturalHeight > 0 ? innerImg.naturalHeight : 0;
+    const imgH = Math.max(1, Math.min(720, !Number.isNaN(inlineH) && inlineH > 0 ? inlineH : naturalH || 260));
+    const copy = (child.textContent || '').trim();
+    const textH = copy ? Math.max(24, Math.ceil(copy.length / 70) * 22) : 0;
+    const isParagraph = tag === 'p';
+    return imgH + textH + (isParagraph ? 12 : 36);
   }
 
   // Table or Table wrapper div
@@ -640,7 +642,7 @@ export function splitHtmlIntoPages(fullHtml: string, printableHeight: number = 8
 
   // Automatic page boundaries are soft: strip them so margin/spacing changes can
   // reflow the whole document. Only explicit user page breaks stay hard.
-  const softBreakRegex = /<div[^>]*class="[^"]*office-page-break[^"]*"[^>]*>[\s\S]*?<\/div>/gi;
+  const softBreakRegex = /<div(?![^>]*office-explicit-page-break)[^>]*class="[^"]*office-page-break[^"]*"[^>]*>[\s\S]*?<\/div>/gi;
   const flowHtml = fullHtml.replace(softBreakRegex, '');
 
   // A hard break must survive every re-pagination round trip. The canvas rebuilds
@@ -687,6 +689,10 @@ export function splitHtmlIntoPages(fullHtml: string, printableHeight: number = 8
 
   return finalPages.length > 0 ? finalPages : ['<p><br></p>'];
 }
+
+/** Shows this page's number wherever an imported header or footer had a page field. */
+const numberPageFields = (html: string, page: number, total: number) =>
+  html.replace(/(<span data-page-field="(PAGE|NUMPAGES)">)[^<]*/g, (_match, open, field) => `${open}${field === 'NUMPAGES' ? total : page}`);
 
 export const WordCanvas = forwardRef<WordCanvasHandle, WordCanvasProps>(({
   html,
@@ -1679,7 +1685,9 @@ export const WordCanvas = forwardRef<WordCanvasHandle, WordCanvasProps>(({
                             color: '#475569'
                           }}
                         >
-                          {header?.align === 'center' ? (
+                          {(pageIndex === 0 && header?.firstPageHtml || pageNum % 2 === 0 && header?.evenPageHtml || header?.html) ? (
+                            <div style={{ flex: 1 }} dangerouslySetInnerHTML={{ __html: numberPageFields((pageIndex === 0 && header?.firstPageHtml) || (pageNum % 2 === 0 && header?.evenPageHtml) || header?.html || '', pageNum, total) }} />
+                          ) : header?.align === 'center' ? (
                             <div style={{ textAlign: 'center', flex: 1, fontWeight: 500 }}>
                               {header?.text || ''}
                             </div>
@@ -1906,7 +1914,9 @@ export const WordCanvas = forwardRef<WordCanvasHandle, WordCanvasProps>(({
                           color: '#64748b'
                         }}
                       >
-                        {footer?.align === 'center' ? (
+                        {(pageIndex === 0 && footer?.firstPageHtml || pageNum % 2 === 0 && footer?.evenPageHtml || footer?.html) ? (
+                          <div style={{ flex: 1 }} dangerouslySetInnerHTML={{ __html: numberPageFields((pageIndex === 0 && footer?.firstPageHtml) || (pageNum % 2 === 0 && footer?.evenPageHtml) || footer?.html || '', pageNum, total) }} />
+                        ) : footer?.align === 'center' ? (
                           <div style={{ textAlign: 'center', flex: 1 }}>
                             {footer?.text ? <span>{footer.text}</span> : null}
                             {footer?.showPageNumber === true && (

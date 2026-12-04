@@ -193,6 +193,19 @@ export async function runPdfConversionPipeline(
       extraction.heightPt
     );
 
+    // The extraction API's raw text follows content-stream order and can join
+    // positioned glyph fragments with spaces that do not exist in the PDF.
+    // For selectable text, use the geometry-reconstructed reading order as
+    // the document text so audits and exports see the same words as the editor.
+    const textBlocks = [
+      ...paragraphs.map(paragraph => ({ y: paragraph.bbox.y, text: paragraph.text })),
+      ...tables.map(table => ({
+        y: table.bbox.y,
+        text: table.rows.map(row => row.cells.map(cell => cell.text).join('\t')).join('\n')
+      }))
+    ].filter(block => block.text.trim()).sort((a, b) => a.y - b.y);
+    if (textBlocks.length > 0) pageRawText = textBlocks.map(block => block.text).join('\n');
+
     const pageWords = pageRawText.split(/\s+/).filter(Boolean).length;
     totalWordsCount += pageWords;
 

@@ -362,8 +362,12 @@ export const App: React.FC = () => {
           if (opened && opened.base64) {
             const blob = base64ToBlob(opened.base64);
             await loadFilePayload(opened.name, blob);
-            setIsLoading(false);
-            return;
+            // A PDF only opens the conversion dialog, so a document still has to
+            // be loaded behind it or the app never leaves the splash screen.
+            if (!/\.pdf$/i.test(opened.name)) {
+              setIsLoading(false);
+              return;
+            }
           }
         }
 

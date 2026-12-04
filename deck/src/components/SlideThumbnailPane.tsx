@@ -76,7 +76,7 @@ export const SlideThumbnailPane: React.FC<SlideThumbnailPaneProps> = ({
 
             <div 
               className="thumbnail-preview-card"
-              style={{ background: slide.background.value }}
+              style={{ background: slide.background.value, backgroundImage: slide.background.imageSrc ? `url(${slide.background.imageSrc})` : undefined, backgroundSize: 'cover', backgroundPosition: 'center' }}
             >
               {/* Scaled preview container */}
               <div 

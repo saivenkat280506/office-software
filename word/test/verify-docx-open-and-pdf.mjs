@@ -28,7 +28,10 @@ import {
   Table,
   TableRow,
   TableCell,
-  TextRun
+  TextRun,
+  Header,
+  Footer,
+  PageBreak
 } from 'docx';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -72,18 +75,30 @@ async function buildDocxFixture() {
     sections: [
       {
         properties: {},
+        headers: { default: new Header({ children: [new Paragraph('Synthetic report header')] }) },
+        footers: { default: new Footer({ children: [new Paragraph('Synthetic report footer')] }) },
         children: [
           new Paragraph({ text: 'Quarterly Engineering Review', heading: HeadingLevel.TITLE }),
           new Paragraph({ text: 'Prepared for the Office Studio engineering group', heading: HeadingLevel.HEADING_2 }),
           new Paragraph({
             children: [
-              new TextRun('The release train shipped the document and presentation editors on schedule. ')
+              new TextRun({ text: 'Formatted synthetic run', font: 'Aptos', size: 24, color: '123456', underline: {}, highlight: 'yellow' }),
+              new TextRun('\tTabbed column. The release train shipped the document and presentation editors on schedule.')
             ]
           }),
+          new Paragraph({ children: [new PageBreak(), new TextRun('After explicit page break')] }),
           new Paragraph({ text: 'Highlights', heading: HeadingLevel.HEADING_2 }),
           new Paragraph({ text: 'Roundtrip OpenXML import and export', bullet: { level: 0 } }),
           new Paragraph({ text: 'Vector PDF export for every page', bullet: { level: 0 } }),
           new Paragraph({ text: 'Autosave with restorable revisions', bullet: { level: 0 } }),
+          new Paragraph({
+            children: [
+              new TextRun('Water formula H'),
+              new TextRun({ text: '2', subScript: true }),
+              new TextRun(' and exponent x'),
+              new TextRun({ text: '2', superScript: true })
+            ]
+          }),
           new Table({
             rows: [
               new TableRow({
@@ -211,6 +226,15 @@ app.whenReady().then(async () => {
     );
     check('Opening the .docx lands in the editor', pageCount > 0, `${pageCount} rendered page(s)`);
 
+    const importedMarkup = await win.webContents.executeJavaScript(`(() => {
+      const text = document.body.innerText || '';
+      const runs = [...document.querySelectorAll('.office-word-page span[style]')];
+      return { text, styles: runs.map(n => n.getAttribute('style') || '').join(';') };
+    })()`);
+    check('OOXML run font, size and colour survive import', /font-family:\s*["']?Aptos/i.test(importedMarkup.styles) && /font-size:\s*12pt/i.test(importedMarkup.styles) && /#123456/i.test(importedMarkup.styles), importedMarkup.styles.slice(0, 240));
+    check('OOXML tab and explicit page break survive import', importedMarkup.text.includes('Tabbed column') && importedMarkup.text.includes('After explicit page break'));
+    check('OOXML header and footer text survive import', importedMarkup.text.includes('Synthetic report header') && importedMarkup.text.includes('Synthetic report footer'));
+
     const docJson = await win.webContents.executeJavaScript(
       `(async () => {
         const db = await new Promise((res, rej) => {
@@ -278,11 +302,22 @@ app.whenReady().then(async () => {
       /<li\b/i.test(modelHtml),
       (modelHtml.match(/<li\b/gi) || []).length + ' list items'
     );
+    check(
+      'Bullet numbering format is retained as a bulleted list',
+      /<ul\b/i.test(modelHtml) && !/<ol\b/i.test(modelHtml),
+      'numbering.xml bullet levels render as unordered lists'
+    );
+    check(
+      'Superscript and subscript formatting survives import',
+      modelHtml.includes('vertical-align:super') && modelHtml.includes('vertical-align:sub'),
+      'both vertical alignments represented in imported runs'
+    );
 
     const domText = await win.webContents.executeJavaScript(
       `(() => {
-        const el = document.querySelector('.word-editor-body') || document.querySelector('.office-word-page');
-        return el ? el.innerText : '';
+        const pages = Array.from(document.querySelectorAll('.word-editor-body'));
+        const fallback = Array.from(document.querySelectorAll('.office-word-page'));
+        return (pages.length ? pages : fallback).map(el => el.innerText || '').join(' ');
       })()`
     );
     const domMissing = expectedPhrases.filter((p) => !norm(domText).includes(norm(p)));

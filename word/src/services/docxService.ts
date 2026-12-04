@@ -17,6 +17,7 @@ import {
   FrameAnchorType,
   FrameWrap,
   HeightRule,
+  LevelFormat,
   LineRuleType,
   HorizontalPositionRelativeFrom,
   VerticalPositionRelativeFrom,
@@ -24,12 +25,11 @@ import {
   Header,
   Footer,
   PageNumber,
-  TabStopType,
   Tab,
-  LevelFormat
+  TabStopType
 } from 'docx';
-import mammoth from 'mammoth';
 import JSZip from 'jszip';
+import { DOMParser as XmlDOMParser } from '@xmldom/xmldom';
 import { WordDocument, WordPageSettings, WordHeaderFooter } from '../types/document';
 
 const PX_PER_INCH = 96;
@@ -42,8 +42,8 @@ export interface ImportedDocx {
   title: string;
   wordCount: number;
   settings: WordPageSettings;
-  header?: WordHeaderFooter;
-  footer?: WordHeaderFooter;
+  header?: import('../types/document').WordHeaderFooter;
+  footer?: import('../types/document').WordHeaderFooter;
 }
 
 const DEFAULT_WORD_PAGE_SETTINGS: WordPageSettings = {
@@ -109,6 +109,26 @@ function parseDocxPageSettings(documentXml: string): WordPageSettings {
 function stylePx(style: CSSStyleDeclaration, prop: keyof CSSStyleDeclaration, fallback = 0): number {
   const v = parseFloat(String(style[prop] ?? ''));
   return Number.isNaN(v) ? fallback : v;
+}
+
+function cssLengthToTwips(value: string | undefined, fallback = 0): number {
+  if (!value) return fallback;
+  const match = value.trim().match(/^(-?[\d.]+)\s*(pt|px|in|cm|mm)?$/i);
+  if (!match) return fallback;
+  const amount = Number(match[1]);
+  const unit = (match[2] || 'pt').toLowerCase();
+  const factor = unit === 'pt' ? 20 : unit === 'px' ? 15 : unit === 'in' ? 1440 : unit === 'cm' ? 1440 / 2.54 : 1440 / 25.4;
+  return Math.round(amount * factor);
+}
+
+function paragraphSpacingFromStyle(style: CSSStyleDeclaration, fallback: { before: number; after: number }): { before: number; after: number; line?: number; lineRule?: typeof LineRuleType.AT_LEAST } {
+  const before = cssLengthToTwips(style.marginTop, fallback.before);
+  const after = cssLengthToTwips(style.marginBottom, fallback.after);
+  const lineValue = (style.lineHeight || '').trim();
+  if (/pt$/i.test(lineValue)) return { before, after, line: cssLengthToTwips(lineValue), lineRule: LineRuleType.AT_LEAST };
+  const ratio = Number(lineValue);
+  const line = Number.isFinite(ratio) && ratio > 0 ? Math.round(ratio * 240) : undefined;
+  return { before, after, ...(line ? { line } : {}) };
 }
 
 function htmlColorToDocxHex(color: string): string | undefined {
@@ -537,6 +557,19 @@ function parseInlineRuns(node: Node, ctx: InlineStyleContext = {}): TextRun[] {
       return runs;
     }
 
+    // Pictures inside table cells and text lines travel with their runs.
+    if (tag === 'img') {
+      const picture = imageRun(el as HTMLImageElement);
+      if (picture) runs.push(picture as unknown as TextRun);
+      return runs;
+    }
+
+    const field = el.getAttribute('data-page-field');
+    if (field) {
+      runs.push(new TextRun({ children: [field === 'NUMPAGES' ? PageNumber.TOTAL_PAGES : PageNumber.CURRENT], bold: ctx.bold, italics: ctx.italics, color: ctx.color, size: ctx.size, font: ctx.font }));
+      return runs;
+    }
+
     const nextCtx: InlineStyleContext = { ...ctx };
 
     if (tag === 'strong' || tag === 'b') nextCtx.bold = true;
@@ -662,6 +695,23 @@ function serializeHtmlTableToDocx(tableEl: HTMLElement): Table {
   });
 }
 
+/** The picture of an `img` element as a run, usable wherever text can be. */
+function imageRun(imgEl: HTMLImageElement): ImageRun | undefined {
+  const parsed = parseImageData(imgEl.getAttribute('src') || '');
+  if (!parsed) return undefined;
+  // Fits standard US Letter / A4 printable width (468 pt) without overflowing page margins
+  const width = stylePx(imgEl.style, 'width', parseFloat(imgEl.getAttribute('width') || '') || 0) || 450;
+  const height = stylePx(imgEl.style, 'height', parseFloat(imgEl.getAttribute('height') || '') || 0) || 245;
+  return new ImageRun({
+    type: parsed.type,
+    data: parsed.data as any,
+    transformation: {
+      width: Math.max(1, Math.min(2000, width)),
+      height: Math.max(1, Math.min(2000, height))
+    }
+  });
+}
+
 function serializeImageElement(imgEl: HTMLImageElement, captionText?: string): Paragraph[] {
   const src = imgEl.getAttribute('src') || '';
   if (!src) return [];
@@ -670,15 +720,7 @@ function serializeImageElement(imgEl: HTMLImageElement, captionText?: string): P
 
   const result: Paragraph[] = [];
   try {
-    // Fits standard US Letter / A4 printable width (468 pt) without overflowing page margins
-    const imgRun = new ImageRun({
-      type: parsed.type,
-      data: parsed.data as any,
-      transformation: {
-        width: 450,
-        height: 245
-      }
-    });
+    const imgRun = imageRun(imgEl)!;
 
     result.push(
       new Paragraph({
@@ -718,6 +760,7 @@ interface BlockContext {
   fontColor?: string;
   fontSizePt?: number;
   fontFamily?: string;
+  listLevel?: number;
 }
 
 function convertElementToDocxBlocks(el: HTMLElement, parentContext: BlockContext = {}): (Paragraph | Table)[] {
@@ -747,6 +790,47 @@ function convertElementToDocxBlocks(el: HTMLElement, parentContext: BlockContext
   // Direct Image
   if (tagName === 'img') {
     return serializeImageElement(el as HTMLImageElement);
+  }
+
+  // Preserve imported list semantics and nested levels on DOCX export.
+  if (tagName === 'ul' || tagName === 'ol') {
+    const blocks: (Paragraph | Table)[] = [];
+    const listId = el.getAttribute('data-docx-num') || `list_${Math.random().toString(36).slice(2)}`;
+    const ref = `imported_${listId.replace(/[^a-zA-Z0-9_-]/g, '_')}_${tagName}`;
+    const listLevel = Math.min(8, parentContext.listLevel || 0);
+    const numFormat = tagName === 'ul' ? LevelFormat.BULLET : (
+      (el.style.listStyleType === 'lower-alpha' ? LevelFormat.LOWER_LETTER :
+        el.style.listStyleType === 'upper-alpha' ? LevelFormat.UPPER_LETTER :
+          el.style.listStyleType === 'lower-roman' ? LevelFormat.LOWER_ROMAN :
+            el.style.listStyleType === 'upper-roman' ? LevelFormat.UPPER_ROMAN : LevelFormat.DECIMAL)
+    );
+    const listItems = Array.from(el.children).filter(child => child.tagName.toLowerCase() === 'li') as HTMLElement[];
+    const markerTemplate = listItems[0]?.getAttribute('data-docx-marker') || '';
+    const numberText = tagName === 'ul'
+      ? (markerTemplate && !markerTemplate.includes('%') ? markerTemplate : el.style.listStyleType === 'circle' ? '○' : el.style.listStyleType === 'square' ? '▪' : '•')
+      : (markerTemplate.includes('%') ? markerTemplate : `%${listLevel + 1}.`);
+    const levels = Array.from({ length: 9 }, (_, idx) => ({
+      level: idx,
+      format: numFormat,
+      text: idx === listLevel ? numberText : `%${idx + 1}.`,
+      alignment: AlignmentType.START,
+      style: { paragraph: { indent: { left: 720 * (idx + 1), hanging: 360 } } }
+    }));
+    listItems.forEach(li => {
+      const liContent = li.cloneNode(true) as HTMLElement;
+      Array.from(liContent.querySelectorAll('ul,ol')).forEach(nested => nested.remove());
+      const runs = parseInlineRuns(liContent, {});
+      const text = liContent.textContent || '';
+      const children = runs.length ? runs : [new TextRun({ text })];
+      blocks.push(new Paragraph({
+        children,
+        numbering: { reference: { reference: ref, levels }, level: listLevel }
+      }));
+      Array.from(li.children).filter(child => ['ul', 'ol'].includes(child.tagName.toLowerCase())).forEach(nested => {
+        blocks.push(...convertElementToDocxBlocks(nested as HTMLElement, { ...parentContext, listLevel: listLevel + 1 }));
+      });
+    });
+    return blocks;
   }
 
   // Headings h1 - h6 (always keepNext and keepLines to prevent orphan headings alone at page bottom)
@@ -787,49 +871,18 @@ function convertElementToDocxBlocks(el: HTMLElement, parentContext: BlockContext
         // A heading that sits on a coloured band keeps that band as its
         // shading, so light text stays readable in the exported document.
         shading: parentContext.shading,
-        spacing: defaultSpacings[levelNum] || { before: 200, after: 100 },
+        spacing: paragraphSpacingFromStyle(el.style, defaultSpacings[levelNum] || { before: 200, after: 100 }),
         children: runs.length > 0 ? runs : [new TextRun({ text: el.textContent || '' })]
       })
     ];
-  }
-
-  // Unordered / Ordered Lists
-  if (tagName === 'ul' || tagName === 'ol') {
-    const listParagraphs: (Paragraph | Table)[] = [];
-    const ordered = tagName === 'ol';
-    Array.from(el.children).forEach((li) => {
-      // Nested lists are emitted separately below; without removing them first
-      // their text would also appear in the parent item.
-      const ownContent = li.cloneNode(true) as HTMLElement;
-      Array.from(ownContent.children).forEach(child => {
-        if (/^(ul|ol)$/i.test(child.tagName)) child.remove();
-      });
-      const runs = parseInlineRuns(ownContent);
-      listParagraphs.push(
-        new Paragraph({
-          children: runs.length > 0 ? runs : [new TextRun({ text: li.textContent || '' })],
-          ...(ordered
-            ? { numbering: { reference: LIST_DECIMAL_REFERENCE, level: 0 } }
-            : { bullet: { level: 0 } }),
-          spacing: { after: 80 }
-        })
-      );
-      // A nested list inside an item is still part of the document; keep its
-      // text instead of dropping it with the wrapper element.
-      Array.from(li.children).forEach(child => {
-        if (/^(ul|ol)$/i.test(child.tagName)) {
-          listParagraphs.push(...convertElementToDocxBlocks(child as HTMLElement, parentContext));
-        }
-      });
-    });
-    return listParagraphs;
   }
 
   // Check if container element contains images or tables wrapped inside
   const innerImg = el.querySelector('img');
   const innerTable = el.querySelector('table');
 
-  if (innerImg && !innerTable && el.children.length <= 3) {
+  // A text line keeps its own words and every picture through its runs.
+  if (innerImg && !innerTable && el.children.length <= 3 && !/^(p|h[1-6])$/.test(tagName) && el.querySelectorAll('img').length === 1) {
     // Wrapper div for image + caption
     const captionEl = el.querySelector('p, span, figcaption');
     const captionText = captionEl && captionEl !== innerImg ? captionEl.textContent || '' : '';
@@ -885,7 +938,11 @@ function convertElementToDocxBlocks(el: HTMLElement, parentContext: BlockContext
         alignment: align,
         shading,
         border: borders,
-        spacing: { after: 120 },
+        spacing: paragraphSpacingFromStyle(el.style, { before: 0, after: 120 }),
+        indent: {
+          ...(cssLengthToTwips(el.style.marginLeft) ? { left: cssLengthToTwips(el.style.marginLeft) } : {}),
+          ...(cssLengthToTwips(el.style.textIndent) ? { firstLine: cssLengthToTwips(el.style.textIndent) } : {})
+        },
         children: runs.length > 0 ? runs : [new TextRun({ text: pText })]
       })
     ];
@@ -999,16 +1056,23 @@ export async function exportWordToDocx(doc: WordDocument): Promise<Blob> {
 
   const children: (Paragraph | Table)[] = [];
   let hasExactPages = false;
+  let exactPageCount = 0;
+  let pendingPageBreak = false;
 
   // Process all child elements into docx primitives
   Array.from(container.children).forEach((el) => {
+    const isExplicitBreak = el.getAttribute('data-explicit-break') === '1' || el.classList.contains('office-explicit-page-break');
     if (el.getAttribute('data-office-exact') === '1' || el.classList.contains('office-pdf-exact')) {
       hasExactPages = true;
+      if (exactPageCount > 0 && !pendingPageBreak) children.push(new Paragraph({ children: [new PageBreak()] }));
+      exactPageCount++;
       appendExactPageChildren(el, children);
+      pendingPageBreak = false;
       return;
     }
     const blocks = convertElementToDocxBlocks(el as HTMLElement);
     children.push(...blocks);
+    pendingPageBreak = isExplicitBreak;
   });
 
   // Fallback if no child elements
@@ -1019,6 +1083,34 @@ export async function exportWordToDocx(doc: WordDocument): Promise<Blob> {
       })
     );
   }
+
+  const serializeHeaderFooter = (value: WordDocument['content']['header'], html = value?.html): Header | undefined => {
+    if (!value?.enabled) return undefined;
+    const content: (Paragraph | Table)[] = [];
+    if (html && typeof document !== 'undefined') {
+      const wrapper = document.createElement('div'); wrapper.innerHTML = html;
+      Array.from(wrapper.children).forEach(node => content.push(...convertElementToDocxBlocks(node as HTMLElement)));
+    }
+    if (!content.length) content.push(new Paragraph({ children: [new TextRun(value.text || '')] }));
+    return new Header({ children: content });
+  };
+  const serializeFooter = (value: WordDocument['content']['footer'], html = value?.html): Footer | undefined => {
+    if (!value?.enabled) return undefined;
+    const content: (Paragraph | Table)[] = [];
+    if (html && typeof document !== 'undefined') {
+      const wrapper = document.createElement('div'); wrapper.innerHTML = html;
+      Array.from(wrapper.children).forEach(node => content.push(...convertElementToDocxBlocks(node as HTMLElement)));
+    }
+    if (!content.length) content.push(...buildHeaderFooterParagraphs(value, printableWidthTwips));
+    else if (value.showPageNumber && !html?.includes('data-page-field')) {
+      const last = content[content.length - 1];
+      const field = new TextRun({ children: [PageNumber.CURRENT] });
+      if (last instanceof Paragraph) last.addChildElement(field);
+      else content.push(new Paragraph({ children: [field] }));
+    }
+    if (!content.length) content.push(new Paragraph({}));
+    return new Footer({ children: content });
+  };
 
   // Exact PDF pages are positioned relative to the page edge -> zero margins,
   // and the page box must match the PDF's physical size.
@@ -1038,8 +1130,6 @@ export async function exportWordToDocx(doc: WordDocument): Promise<Blob> {
         right: Math.round(doc.content.settings.margins.right * 1440)
       };
   const printableWidthTwips = Math.max(600, finalWidth - marginTwips.left - marginTwips.right);
-  const headerParagraphs = buildHeaderFooterParagraphs(doc.content.header, printableWidthTwips);
-  const footerParagraphs = buildHeaderFooterParagraphs(doc.content.footer, printableWidthTwips);
 
   const docxDocument = new Document({
     numbering: {
@@ -1066,12 +1156,16 @@ export async function exportWordToDocx(doc: WordDocument): Promise<Blob> {
             margin: marginTwips
           }
         },
-        ...(headerParagraphs.length > 0
-          ? { headers: { default: new Header({ children: headerParagraphs }) } }
-          : {}),
-        ...(footerParagraphs.length > 0
-          ? { footers: { default: new Footer({ children: footerParagraphs }) } }
-          : {}),
+        headers: doc.content.header?.enabled ? {
+          default: serializeHeaderFooter(doc.content.header)!,
+          ...(doc.content.header.firstPageHtml ? { first: serializeHeaderFooter(doc.content.header, doc.content.header.firstPageHtml)! } : {}),
+          ...(doc.content.header.evenPageHtml ? { even: serializeHeaderFooter(doc.content.header, doc.content.header.evenPageHtml)! } : {})
+        } : undefined,
+        footers: doc.content.footer?.enabled ? {
+          default: serializeFooter(doc.content.footer)!,
+          ...(doc.content.footer.firstPageHtml ? { first: serializeFooter(doc.content.footer, doc.content.footer.firstPageHtml)! } : {}),
+          ...(doc.content.footer.evenPageHtml ? { even: serializeFooter(doc.content.footer, doc.content.footer.evenPageHtml)! } : {})
+        } : undefined,
         children
       }
     ]
@@ -1248,628 +1342,407 @@ function parseDocxStyles(
   return styles;
 }
 
-interface ParsedDocxHeaderFooter {
-  text: string;
-  showPageNumber: boolean;
-  align: 'left' | 'center' | 'right' | 'split';
+function xmlChildren(el: any, local: string): any[] {
+  if (!el) return [];
+  return Array.from(el.childNodes || []).filter((child: any) => child.nodeType === 1 && child.localName === local);
 }
 
-interface DocxTableStyle {
-  widthPercent?: number;
-  borderColor?: string;
-  cells: Array<Array<{ shading?: string; widthPercent?: number }>>;
+function xmlDesc(el: any, local: string): any[] {
+  if (!el) return [];
+  const descendants = el.getElementsByTagNameNS?.('*', local) || el.getElementsByTagName?.(`w:${local}`) || [];
+  return Array.from(descendants).filter((child: any) => child.nodeType === 1);
 }
 
-function decodeXmlEntities(value: string): string {
-  return value
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
-    .replace(/&amp;/g, '&');
+function xmlVal(el: any): string | undefined {
+  return el?.getAttributeNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'val') || el?.getAttribute('w:val') || undefined;
 }
 
-function xmlAttribute(tag: string, name: string): string {
-  const match = tag.match(new RegExp(`${name.replace(':', '\\:')}\\s*=\\s*"([^"]*)"`, 'i'));
-  return match ? decodeXmlEntities(match[1]) : '';
+function repairUnknownXmlEntities(xml: string): string {
+  return xml.replace(/&([A-Za-z][A-Za-z0-9._:-]*);/g, (entity, name: string) =>
+    ['amp', 'lt', 'gt', 'quot', 'apos'].includes(name) ? entity : `&amp;${name};`
+  );
 }
 
-function resolveDocxPartPath(target: string): string {
-  if (!target) return '';
-  const base = 'word';
-  const parts = `${base}/${target}`.split('/');
-  const result: string[] = [];
-  parts.forEach(part => {
-    if (!part || part === '.') return;
-    if (part === '..') result.pop();
-    else result.push(part);
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function escapeAttribute(value: string): string {
+  // Every attribute written here is double quoted, so apostrophes stay readable.
+  return escapeHtml(value);
+}
+
+function ooxmlHtml(documentXml: string, stylesXml: string, relsXml: string, media: Map<string, string>, numberingXml = '', themeXml = ''): { html: string; rawText: string } {
+  const parser = typeof DOMParser !== 'undefined' ? new DOMParser() : new XmlDOMParser();
+  const xml = parser.parseFromString(repairUnknownXmlEntities(documentXml), 'application/xml');
+  const styleDoc = parser.parseFromString(repairUnknownXmlEntities(stylesXml || '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'), 'application/xml');
+  const relDoc = parser.parseFromString(repairUnknownXmlEntities(relsXml || '<Relationships/>'), 'application/xml');
+  const rels = new Map<string, string>();
+  Array.from(relDoc.getElementsByTagName('*')).filter(e => e.localName === 'Relationship').forEach(e => rels.set(e.getAttribute('Id') || '', e.getAttribute('Target') || ''));
+  const styleMap = new Map<string, any>();
+  xmlDesc(styleDoc.documentElement, 'style').forEach(s => styleMap.set(s.getAttribute('w:styleId') || s.getAttribute('styleId') || '', s));
+  const defaults = xmlDesc(styleDoc.documentElement, 'docDefaults')[0];
+  const numberingDoc = parser.parseFromString(repairUnknownXmlEntities(numberingXml || '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'), 'application/xml');
+  const numbering = new Map<string, { type: string; format: string; text: string; styleId?: string }>();
+  const abstract = new Map<string, Map<string, { type: string; format: string; text: string }>>();
+  xmlDesc(numberingDoc.documentElement, 'abstractNum').forEach(a => {
+    const levels = new Map<string, { type: string; format: string; text: string }>();
+    xmlChildren(a, 'lvl').forEach(l => {
+      const level = xmlVal(xmlChildren(l, 'ilvl')[0]) || '0';
+      levels.set(level, { type: xmlVal(xmlChildren(l, 'numFmt')[0]) || 'bullet', format: xmlVal(xmlChildren(l, 'numFmt')[0]) || 'bullet', text: xmlVal(xmlChildren(l, 'lvlText')[0]) || '•' });
+    });
+    abstract.set(a.getAttribute('w:abstractNumId') || a.getAttribute('abstractNumId') || '', levels);
   });
-  return result.join('/');
-}
-
-/**
- * Reads one header/footer part. Word stores these as ordinary WordprocessingML
- * bodies; the canvas model only has one line of text plus a page-number switch,
- * so paragraphs are joined with " | " (the model's split alignment renders the
- * three columns) and PAGE/NUMPAGES fields become `showPageNumber`.
- *
- * The cached result of a page field ("1", "2", ...) is deliberately dropped:
- * keeping it would print "Page 1 1" because the canvas draws the live number too.
- */
-function parseDocxHeaderFooterPart(xml: string): ParsedDocxHeaderFooter {
-  let showPageNumber = false;
-
-  // A simple field (<w:fldSimple>) carries its instruction as an attribute and
-  // its cached result as child runs. Drop the whole element for page fields.
-  let working = xml.replace(/<w:fldSimple\b[^>]*w:instr\s*=\s*"([^"]*)"[^>]*>[\s\S]*?<\/w:fldSimple>/gi, (_match, instr) => {
-    if (/\b(?:PAGE|NUMPAGES)\b/i.test(instr)) showPageNumber = true;
-    return '';
+  const numAbstract = new Map<string, string>();
+  xmlDesc(numberingDoc.documentElement, 'num').forEach(n => {
+    const id = n.getAttribute('w:numId') || n.getAttribute('numId') || '';
+    const aid = xmlVal(xmlChildren(n, 'abstractNumId')[0]) || '';
+    numAbstract.set(id, aid);
+    const styleId = xmlVal(xmlChildren(n, 'pStyle')[0]);
+    const levels = new Map(abstract.get(aid) || []);
+    xmlChildren(n, 'lvlOverride').forEach(o => { const il = o.getAttribute('w:ilvl') || '0'; const lvl = xmlChildren(o, 'lvl')[0]; if (lvl) levels.set(il, { type: xmlVal(xmlChildren(lvl, 'numFmt')[0]) || 'bullet', format: xmlVal(xmlChildren(lvl, 'numFmt')[0]) || 'bullet', text: xmlVal(xmlChildren(lvl, 'lvlText')[0]) || '•' }); });
+    levels.forEach((v, il) => numbering.set(`${id}:${il}`, { ...v, styleId }));
   });
-
-  const paragraphs = working.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
-  const rendered: Array<{ text: string; align: 'left' | 'center' | 'right' }> = [];
-
-  paragraphs.forEach(paragraphXml => {
-    const pPr = paragraphXml.match(/<w:pPr\b[^>]*>([\s\S]*?)<\/w:pPr>/i)?.[1] || '';
-    const jc = pPr.match(/<w:jc\b[^>]*w:val\s*=\s*"([^"]+)"/i)?.[1]?.toLowerCase() || '';
-    const align: 'left' | 'center' | 'right' = jc === 'center'
-      ? 'center'
-      : jc === 'right' || jc === 'end'
-        ? 'right'
-        : 'left';
-
+  const styleNumbering = new Map<string, { type: string; format: string; text: string; numId?: string }>();
+  xmlDesc(numberingDoc.documentElement, 'abstractNum').forEach(a => {
+    const sid = xmlVal(xmlChildren(a, 'numStyleLink')[0]); if (!sid) return;
+    const abstractId = a.getAttribute('w:abstractNumId') || a.getAttribute('abstractNumId') || '';
+    const linkedStyle = styleMap.get(sid);
+    const styleNumPr = linkedStyle && xmlChildren(xmlChildren(linkedStyle, 'pPr')[0], 'numPr')[0];
+    const styleNumId = styleNumPr && xmlVal(xmlChildren(styleNumPr, 'numId')[0]);
+    const linkedNum = styleNumId || Array.from(numAbstract.entries()).find(([, value]) => value === abstractId)?.[0];
+    const linkedAbstractId = styleNumId ? numAbstract.get(styleNumId) || abstractId : abstractId;
+    const levels = abstract.get(linkedAbstractId) || abstract.get(abstractId);
+    const lvl = xmlChildren(a, 'lvl')[0];
+    const fallbackFormat = xmlVal(xmlChildren(lvl, 'numFmt')[0]) || 'bullet';
+    const styleLevel = levels?.get('0') || (lvl ? { type: fallbackFormat, format: fallbackFormat, text: xmlVal(xmlChildren(lvl, 'lvlText')[0]) || '•' } : undefined);
+    if (linkedNum) levels?.forEach((v, il) => numbering.set(`${linkedNum}:${il}`, { ...v, styleId: sid }));
+    if (styleLevel) styleNumbering.set(sid, { ...styleLevel, numId: linkedNum });
+  });
+  const styleChain = (styleId: string | undefined): any[] => {
+    const chain: any[] = []; const seen = new Set<string>(); let current = styleId;
+    while (current && !seen.has(current)) {
+      seen.add(current); const style = styleMap.get(current); if (!style) break;
+      chain.unshift(style); current = xmlVal(xmlChildren(style, 'basedOn')[0]);
+    }
+    return chain;
+  };
+  const styleProp = (rPrs: any[], names: string[]): any => {
+    for (let i = rPrs.length - 1; i >= 0; i--) for (const name of names) {
+      const prop = xmlChildren(rPrs[i], name)[0]; if (prop) return prop;
+    }
+    return undefined;
+  };
+  // OOXML on/off properties may be present only to switch a style off.
+  const isOn = (el: any): boolean => Boolean(el) && !['0', 'false', 'off', 'none'].includes(xmlVal(el) || '');
+  const cssFromRPr = (rPrs: any[]): string[] => {
+    const props: string[] = [];
+    const fonts = styleProp(rPrs, ['rFonts']);
+    const font = fonts?.getAttribute('w:ascii') || fonts?.getAttribute('w:hAnsi') || fonts?.getAttribute('w:eastAsia') || (fonts?.getAttribute('w:asciiTheme')?.includes('major') ? themeFonts.major : fonts?.getAttribute('w:asciiTheme') ? themeFonts.minor : '');
+    if (font) props.push(`font-family:'${font.replace(/[\u0000-\u001f<>'";\\]/g, '')}'`);
+    const size = xmlVal(styleProp(rPrs, ['sz'])); if (size) props.push(`font-size:${Number(size) / 2}pt`);
+    const color = xmlVal(styleProp(rPrs, ['color'])); if (color && color !== 'auto' && /^[\da-f]{6}$/i.test(color)) props.push(`color:#${color}`);
+    const bold = styleProp(rPrs, ['b']); if (bold) props.push(`font-weight:${isOn(bold) ? 'bold' : 'normal'}`);
+    const italic = styleProp(rPrs, ['i']); if (italic) props.push(`font-style:${isOn(italic) ? 'italic' : 'normal'}`);
+    if (isOn(styleProp(rPrs, ['u']))) props.push('text-decoration:underline');
+    const verticalAlign = xmlVal(styleProp(rPrs, ['vertAlign']));
+    if (verticalAlign === 'superscript') props.push('vertical-align:super');
+    if (verticalAlign === 'subscript') props.push('vertical-align:sub');
+    return props;
+  };
+  let themeFonts: Record<string, string> = {};
+  if (themeXml) { const t = parser.parseFromString(repairUnknownXmlEntities(themeXml), 'application/xml'); const scheme = xmlDesc(t.documentElement, 'fontScheme')[0]; if (scheme) { const major = xmlChildren(scheme, 'majorFont')[0]; const minor = xmlChildren(scheme, 'minorFont')[0]; themeFonts = { major: xmlChildren(major, 'latin')[0]?.getAttribute('typeface') || '', minor: xmlChildren(minor, 'latin')[0]?.getAttribute('typeface') || '' }; } }
+  const rawParts: string[] = [];
+  const renderRun = (run: any, paragraphRPr: any[] = []): string => {
+    const rp = xmlChildren(run, 'rPr')[0];
+    const charStyleId = xmlVal(xmlChildren(rp, 'rStyle')[0]);
+    const charRPr = styleChain(charStyleId).map(s => xmlChildren(s, 'rPr')[0]).filter(Boolean);
+    const props = cssFromRPr([...paragraphRPr, ...charRPr, ...(rp ? [rp] : [])]);
+    const hi = rp && xmlChildren(rp, 'highlight')[0];
+    if (xmlVal(hi) && /^[a-z]{3,20}$/i.test(xmlVal(hi)!)) props.push(`background-color:${xmlVal(hi)}`);
     let text = '';
-    let suppressCachedField = false;
-    const runs = paragraphXml.match(/<w:r\b[\s\S]*?<\/w:r>/g) || [];
-    runs.forEach(run => {
-      const instr = run.match(/<w:instrText\b[^>]*>([\s\S]*?)<\/w:instrText>/i)?.[1] || '';
-      if (instr && /\b(?:PAGE|NUMPAGES)\b/i.test(instr)) showPageNumber = true;
-
-      const fieldType = run.match(/<w:fldChar\b[^>]*w:fldCharType\s*=\s*"([^"]+)"/i)?.[1];
-      if (fieldType === 'begin') {
-        suppressCachedField = false;
-        return;
-      }
-      if (fieldType === 'separate') {
-        suppressCachedField = true;
-        return;
-      }
-      if (fieldType === 'end') {
-        suppressCachedField = false;
-        return;
-      }
-      if (suppressCachedField) return;
-
-      const tokens = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/?>|<w:br\b[^>]*\/?>/gi;
-      let token: RegExpExecArray | null;
-      while ((token = tokens.exec(run)) !== null) {
-        if (token[1] !== undefined) text += decodeXmlEntities(token[1]);
-        else if (/^<w:tab/i.test(token[0])) text += '\t';
-        else text += '\n';
+    Array.from(run.children || run.childNodes || []).filter((node: any) => node.nodeType === 1).forEach((node: any) => {
+      // pdf2docx nests hyperlinks inside a run; their text would otherwise be lost.
+      if (node.localName === 'hyperlink') text += xmlChildren(node, 'r').map((linked: any) => renderRun(linked, paragraphRPr)).join('');
+      else if (node.localName === 't' || node.localName === 'delText') text += escapeHtml(node.textContent || '');
+      else if (node.localName === 'tab') text += '<span class="docx-tab" style="white-space:pre">&#9;</span>';
+      else if (node.localName === 'br' || node.localName === 'cr') text += node.getAttribute('w:type') === 'page' ? '<span class="office-explicit-page-break" data-explicit-break="1"></span>' : '<br>';
+      else if (node.localName === 'drawing' || node.localName === 'pict') {
+        const blip = xmlDesc(node, 'blip')[0];
+        const rid = blip?.getAttribute('r:embed') || blip?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed');
+        const target = rid && rels.get(rid);
+        const path = target ? (target.startsWith('/') ? target.slice(1) : `word/${target}`).replace('word/word/', 'word/') : '';
+        const src = path && media.get(path);
+        if (src) {
+          const extent = xmlDesc(node, 'extent')[0];
+          let w = Number(extent?.getAttribute('cx') || 0) / 9525;
+          let h = Number(extent?.getAttribute('cy') || 0) / 9525;
+          const anchor = xmlDesc(node, 'anchor')[0];
+          // Keep images inside a standard printable page body. Preserve aspect ratio
+          // and let CSS scale down further for narrower margins or landscape layouts.
+          const maxWidth = anchor ? 240 : 600;
+          const maxHeight = anchor ? 280 : 720;
+          const scale = Math.min(1, maxWidth / (w || maxWidth), maxHeight / (h || maxHeight));
+          w *= scale; h *= scale;
+          const wrap = anchor && (xmlDesc(anchor, 'wrapSquare')[0] || xmlDesc(anchor, 'wrapTight')[0] || xmlDesc(anchor, 'wrapThrough')[0]);
+          const horizontal = anchor && xmlDesc(anchor, 'positionH')[0];
+          const horizontalAlignment = horizontal && xmlDesc(horizontal, 'align')[0]?.textContent?.trim().toLowerCase();
+          const floatStyle = wrap ? (horizontalAlignment === 'right' ? 'float:right;margin:2px 0 6px 10px;' : 'float:left;margin:2px 10px 6px 0;') : '';
+          text += `<img src="${src}"${w ? ` width="${w}"` : ''}${h ? ` height="${h}"` : ''} style="${w ? `width:${w}px;` : ''}${h ? `height:${h}px;` : ''}max-width:100%;${floatStyle}"/>`;
+        }
+        const tx = xmlDesc(node, 'txbxContent')[0];
+        if (tx) text += Array.from(tx.getElementsByTagNameNS('*', 'p')).map(p => renderParagraph(p)).join('');
       }
     });
-
-    text = text.replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').trim();
-    if (text || /\b(?:PAGE|NUMPAGES)\b/i.test(pPr)) {
-      rendered.push({ text, align });
-    }
-  });
-
-  const nonEmpty = rendered.filter(entry => entry.text);
-  if (nonEmpty.length === 0) {
-    if (!showPageNumber) return { text: '', showPageNumber: false, align: 'left' };
-    const align = rendered[0]?.align || 'center';
-    return { text: '', showPageNumber: true, align };
-  }
-
-  if (nonEmpty.length === 1) {
-    return { text: nonEmpty[0].text, showPageNumber, align: nonEmpty[0].align };
-  }
-
-  // Multiple paragraphs: the canvas model has one line. Keep the author's
-  // column intent (left / centre / right) through its split alignment.
-  return {
-    text: nonEmpty.map(entry => entry.text).join(' | '),
-    showPageNumber,
-    align: 'split'
+    if (isOn(rp && xmlChildren(rp, 'b')[0])) text = `<strong>${text}</strong>`;
+    if (isOn(rp && xmlChildren(rp, 'i')[0])) text = `<em>${text}</em>`;
+    return props.length ? `<span style="${escapeAttribute(props.join(';'))}">${text}</span>` : text;
   };
-}
-
-async function parseDocxHeaderFooter(
-  zip: JSZip,
-  documentXml: string
-): Promise<{ header?: ParsedDocxHeaderFooter; footer?: ParsedDocxHeaderFooter }> {
-  const relsXml = await zip.file('word/_rels/document.xml.rels')?.async('text');
-  const rels = new Map<string, string>();
-  if (relsXml) {
-    const relationshipRegex = /<Relationship\b[^>]*\/?>/gi;
-    let match: RegExpExecArray | null;
-    while ((match = relationshipRegex.exec(relsXml)) !== null) {
-      const id = xmlAttribute(match[0], 'Id');
-      const target = xmlAttribute(match[0], 'Target');
-      if (id && target) rels.set(id, resolveDocxPartPath(target));
-    }
-  }
-
-  // A document may have several sections. The last sectPr is the effective one
-  // for a normal document, which is also what parseDocxPageSettings uses.
-  const sections = Array.from(documentXml.matchAll(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/gi));
-  const sectionXml = sections.at(-1)?.[0] || documentXml;
-
-  const pickPart = async (kind: 'header' | 'footer'): Promise<ParsedDocxHeaderFooter | undefined> => {
-    const refs: Array<{ type: string; id: string }> = [];
-    const referenceRegex = new RegExp(`<w:${kind}Reference\\b[^>]*\\/?>`, 'gi');
-    let match: RegExpExecArray | null;
-    while ((match = referenceRegex.exec(sectionXml)) !== null) {
-      refs.push({ type: xmlAttribute(match[0], 'w:type') || 'default', id: xmlAttribute(match[0], 'r:id') });
-    }
-    if (refs.length === 0) return undefined;
-    const chosen = refs.find(ref => ref.type === 'default') || refs.find(ref => ref.type === 'first') || refs[0];
-    const partPath = rels.get(chosen.id);
-    if (!partPath) return undefined;
-    const partXml = await zip.file(partPath)?.async('text');
-    if (!partXml) return undefined;
-    const parsed = parseDocxHeaderFooterPart(partXml);
-    return parsed.text || parsed.showPageNumber ? parsed : undefined;
+  const renderParagraph = (p: any): string => {
+    const pPr = xmlChildren(p, 'pPr')[0];
+    const pstyle = pPr && xmlChildren(pPr, 'pStyle')[0];
+    const sid = xmlVal(pstyle);
+    const st = sid ? styleMap.get(sid) : undefined;
+    const pChain = styleChain(sid);
+    const pStyleRPr = pChain.map(s => xmlChildren(s, 'rPr')[0]).filter(Boolean);
+    const defaultsRPr = xmlDesc(defaults, 'rPrDefault').flatMap(d => xmlChildren(d, 'rPr'));
+    const inheritedRPr = [...defaultsRPr, ...pStyleRPr];
+    const defaultsPPr = xmlDesc(defaults, 'pPrDefault').flatMap(d => xmlChildren(d, 'pPr'));
+    const pStylePPrs = pChain.map(s => xmlChildren(s, 'pPr')[0]).filter(Boolean);
+    const pProps = [...defaultsPPr, ...pStylePPrs, ...(pPr ? [pPr] : [])];
+    const pProp = (name: string) => {
+      for (let i = pProps.length - 1; i >= 0; i--) { const value = xmlChildren(pProps[i], name)[0]; if (value) return value; }
+      return undefined;
+    };
+    const styleProps: string[] = [];
+    const pAlign = xmlVal(pProp('jc'));
+    if (pAlign) styleProps.push(`text-align: ${pAlign === 'both' || pAlign === 'distribute' ? 'justify' : pAlign}`);
+    const spacing = pProp('spacing');
+    if (spacing?.getAttribute('w:before')) styleProps.push(`margin-top:${Number(spacing.getAttribute('w:before')) / 20}pt`);
+    if (spacing?.getAttribute('w:after')) styleProps.push(`margin-bottom:${Number(spacing.getAttribute('w:after')) / 20}pt`);
+    const line = Number(spacing?.getAttribute('w:line') || 0);
+    if (line) styleProps.push(['exact', 'atLeast'].includes(spacing.getAttribute('w:lineRule') || '') ? `line-height:${line / 20}pt` : `line-height:${line / 240}`);
+    const ind = pProp('ind');
+    if (ind?.getAttribute('w:left')) styleProps.push(`margin-left:${Number(ind.getAttribute('w:left')) / 20}pt`);
+    if (ind?.getAttribute('w:firstLine')) styleProps.push(`text-indent:${Number(ind.getAttribute('w:firstLine')) / 20}pt`);
+    const pChildren: any[] = Array.from(p.childNodes || []).filter((c: any) => c.nodeType === 1);
+    let content = pChildren.filter(c => c.localName === 'r' || c.localName === 'hyperlink' || c.localName === 'smartTag' || c.localName === 'sdt').map(c => c.localName === 'r' ? renderRun(c, inheritedRPr) : xmlDesc(c, 'r').map((x: any) => renderRun(x, inheritedRPr)).join('')).join('');
+    const outline = xmlVal(pProp('outlineLvl'));
+    const inheritedStyleNames = pChain.map(s => `${xmlVal(xmlChildren(s, 'name')[0]) || ''} ${s.getAttribute('w:styleId') || s.getAttribute('styleId') || ''}`).join(' ');
+    const heading = /heading\s*([1-6])/i.exec(inheritedStyleNames);
+    const title = /\btitle\b/i.test(inheritedStyleNames);
+    const level = heading ? Number(heading[1]) : outline !== undefined ? Math.min(6, Number(outline) + 1) : title ? 1 : 0;
+    const tag = level ? `h${level}` : 'p';
+    styleProps.push(...cssFromRPr(inheritedRPr));
+    const numberingPr = pPr && xmlChildren(pPr, 'numPr')[0];
+    let numId = numberingPr && xmlVal(xmlChildren(numberingPr, 'numId')[0]);
+    const styleList = pProp('numPr');
+    if (!numId && styleList) numId = xmlVal(xmlChildren(styleList, 'numId')[0]);
+    const styleNum = [...pChain].reverse().map(s => styleNumbering.get(s.getAttribute('w:styleId') || s.getAttribute('styleId') || '')).find(Boolean);
+    if (!numId && styleNum?.numId) numId = styleNum.numId;
+    if (!numId && styleNum) numId = `style:${sid}`;
+    const ilvl = (numberingPr && xmlVal(xmlChildren(numberingPr, 'ilvl')[0])) || (styleList && xmlVal(xmlChildren(styleList, 'ilvl')[0])) || '0';
+    const num = numId ? numbering.get(`${numId}:${ilvl}`) || (styleNum ? { ...styleNum, styleId: sid } : { type: 'bullet', format: 'bullet', text: '•' }) : undefined;
+    const result = `<${tag}${num ? ` data-docx-num="${escapeAttribute(numId || '')}" data-docx-level="${ilvl}" data-docx-format="${escapeAttribute(num.format)}" data-docx-marker="${escapeAttribute(num.text)}"` : ''}${title ? ' class="office-doc-title"' : ''}${styleProps.length ? ` style="${escapeAttribute(styleProps.join(';'))}"` : ''}>${content || '<br>'}</${tag}>`;
+    rawParts.push((p.textContent || '').replace(/\s+/g, ' ').trim());
+    return result;
   };
-
-  return {
-    header: await pickPart('header'),
-    footer: await pickPart('footer')
-  };
-}
-
-/**
- * Reads table-level formatting Mammoth drops: cell shading, column widths, and
- * the table border colour. Cells are returned in document order; merged cells
- * are skipped entirely because the HTML cell count no longer matches the XML.
- */
-function parseDocxTableStyles(documentXml: string): DocxTableStyle[] {
-  const tables: DocxTableStyle[] = [];
-  const tableBlocks = documentXml.match(/<w:tbl\b[\s\S]*?<\/w:tbl>/g) || [];
-
-  tableBlocks.forEach(tableXml => {
-    const tblPr = tableXml.match(/<w:tblPr\b[^>]*>([\s\S]*?)<\/w:tblPr>/i)?.[1] || '';
-    const widthMatch = tblPr.match(/<w:tblW\b[^>]*w:w\s*=\s*"(\d+)"[^>]*w:type\s*=\s*"([^"]+)"/i)
-      || tblPr.match(/<w:tblW\b[^>]*w:type\s*=\s*"([^"]+)"[^>]*w:w\s*=\s*"(\d+)"/i);
-    let tableWidthTwips: number | undefined;
-    let widthPercent: number | undefined;
-    if (widthMatch) {
-      const first = widthMatch[1];
-      const second = widthMatch[2];
-      const numeric = Number(/^\d+$/.test(first) ? first : second);
-      const type = (/^\d+$/.test(first) ? second : first).toLowerCase();
-      if (Number.isFinite(numeric) && numeric > 0) {
-        if (type === 'pct') widthPercent = Math.min(100, numeric / 50);
-        else if (type === 'dxa') tableWidthTwips = numeric;
-      }
+  const body = xmlDesc(xml.documentElement, 'body')[0] || xml.documentElement;
+  if (!body) return { html: '', rawText: '' };
+  const blocks: any[] = Array.from(body.childNodes || []).filter((e: any) => e.nodeType === 1 && ['p', 'tbl', 'sectPr'].includes(e.localName));
+  let html = blocks.map(block => {
+    if (block.localName === 'p') {
+      const p = renderParagraph(block);
+      const pPr = xmlChildren(block, 'pPr')[0];
+      const section = pPr && xmlChildren(pPr, 'sectPr')[0];
+      const sectType = section && xmlVal(xmlChildren(section, 'type')[0]);
+      const breakBefore = Boolean((pPr && xmlChildren(pPr, 'pageBreakBefore').length) ||
+        xmlDesc(block, 'br').some(br => br.getAttribute('w:type') === 'page'));
+      if (breakBefore) return '<div class="office-explicit-page-break" data-explicit-break="1"></div>' + p;
+      // A section break belongs to the paragraph mark: the current paragraph
+      // ends on this page and the following section begins on the next one.
+      if (section && sectType !== 'continuous') return p + '<div class="office-explicit-page-break" data-explicit-break="1"></div>';
+      return p;
     }
-
-    const borderColor = tblPr.match(/<w:(?:top|left|bottom|right|insideH|insideV)\b[^>]*w:color\s*=\s*"([0-9A-Fa-f]{6})"/i)?.[1];
-    const merged = /<w:gridSpan\b|<w:vMerge\b|<w:hMerge\b/i.test(tableXml);
-    const rows: Array<Array<{ shading?: string; widthPercent?: number }>> = [];
-
-    const rowBlocks = tableXml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
-    rowBlocks.forEach(rowXml => {
-      const cells: Array<{ shading?: string; widthPercent?: number }> = [];
-      const cellBlocks = rowXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || [];
-      cellBlocks.forEach(cellXml => {
-        const tcPr = cellXml.match(/<w:tcPr\b[^>]*>([\s\S]*?)<\/w:tcPr>/i)?.[1] || '';
-        const fill = tcPr.match(/<w:shd\b[^>]*w:fill\s*=\s*"([0-9A-Fa-f]{6})"/i)?.[1];
-        const cellWidth = tcPr.match(/<w:tcW\b[^>]*w:w\s*=\s*"(\d+)"[^>]*w:type\s*=\s*"([^"]+)"/i)
-          || tcPr.match(/<w:tcW\b[^>]*w:type\s*=\s*"([^"]+)"[^>]*w:w\s*=\s*"(\d+)"/i);
-        let width: number | undefined;
-        if (cellWidth) {
-          const first = cellWidth[1];
-          const second = cellWidth[2];
-          const numeric = Number(/^\d+$/.test(first) ? first : second);
-          const type = (/^\d+$/.test(first) ? second : first).toLowerCase();
-          if (type === 'pct') width = Math.min(100, numeric / 50);
-          else if (type === 'dxa' && tableWidthTwips && tableWidthTwips > 0) {
-            width = Math.min(100, (numeric / tableWidthTwips) * 100);
+    if (block.localName === 'tbl') {
+      const props = xmlChildren(block, 'tblPr')[0];
+      const borders = props && xmlChildren(props, 'tblBorders')[0];
+      const borderCss = ['top', 'right', 'bottom', 'left'].map(side => {
+        const border = borders && xmlChildren(borders, side)[0];
+        if (!border || xmlVal(border) === 'nil' || xmlVal(border) === 'none') return `border-${side}:none`;
+        const rawColor = border.getAttribute('w:color') || '000000';
+        const color = /^[0-9a-f]{6}$/i.test(rawColor) ? `#${rawColor}` : '#000000';
+        const style = xmlVal(border) === 'dashed' ? 'dashed' : xmlVal(border) === 'dotted' ? 'dotted' : 'solid';
+        return `border-${side}:${Math.max(0.25, Math.min(12, Number(border.getAttribute('w:sz') || 4) / 8))}pt ${style} ${color}`;
+      }).join(';');
+      const rowEls = xmlChildren(block, 'tr');
+      const rows = rowEls.map((row, rowIndex) => `<tr>${xmlChildren(row, 'tc').map((cell, cellIndex) => {
+        const tcpr = xmlChildren(cell, 'tcPr')[0]; const grid = tcpr && xmlChildren(tcpr, 'gridSpan')[0];
+        const shade = tcpr && xmlChildren(tcpr, 'shd')[0]; const margins = tcpr && xmlChildren(tcpr, 'tcMar')[0];
+        const vmerge = tcpr && xmlChildren(tcpr, 'vMerge')[0];
+        if (vmerge && (xmlVal(vmerge) || 'continue') === 'continue') return '';
+        const fill = shade?.getAttribute('w:fill') || '';
+        const css = /^[0-9a-f]{6}$/i.test(fill) ? `background-color:#${fill}` : '';
+        const tcBorders = tcpr && xmlChildren(tcpr, 'tcBorders')[0];
+        const cBorderCss = ['top', 'right', 'bottom', 'left'].map(side => {
+          const b = tcBorders && xmlChildren(tcBorders, side)[0];
+          if (!b) return `border-${side}:1px solid #cbd5e1`;
+          if (xmlVal(b) === 'nil' || xmlVal(b) === 'none') return `border-${side}:none`;
+          const raw = b.getAttribute('w:color') || '000000';
+          return `border-${side}:${Math.max(0.25, Number(b.getAttribute('w:sz') || 4) / 8)}pt solid #${/^[0-9a-f]{6}$/i.test(raw) ? raw : '000000'}`;
+        }).join(';');
+        const numeric = xmlChildren(cell, 'p').map(p => p.textContent || '').join('').trim();
+      const align = /^(?:[$€£¥₹])?\s*[-+]?\d[\d,.]*\s*[%xX]?$/.test(numeric) ? 'text-align:right;' : '';
+        const cs = grid && /^\d+$/.test(grid.getAttribute('w:val') || '') ? ` colspan="${grid.getAttribute('w:val')}"` : '';
+        let rowSpan = 1;
+        if (vmerge && xmlVal(vmerge) === 'restart') {
+          for (let ri = rowIndex + 1; ri < rowEls.length; ri++) {
+            const nextCell = xmlChildren(rowEls[ri], 'tc')[cellIndex];
+            const nextMerge = nextCell && xmlChildren(xmlChildren(nextCell, 'tcPr')[0], 'vMerge')[0];
+            if (!nextMerge || (xmlVal(nextMerge) && xmlVal(nextMerge) !== 'continue')) break;
+            rowSpan++;
           }
         }
-        cells.push({
-          shading: fill && fill.toLowerCase() !== 'auto' ? `#${fill}` : undefined,
-          widthPercent: width
-        });
-      });
-      rows.push(cells);
+        const rs = rowSpan > 1 ? ` rowspan="${rowSpan}"` : '';
+        const marginCss = margins ? ['top', 'right', 'bottom', 'left'].map(side => {
+          const raw = xmlChildren(margins, side)[0]; const val = raw && Number(raw.getAttribute('w:w'));
+          return Number.isFinite(val) ? `padding-${side}:${val / 20}pt` : '';
+        }).filter(Boolean).join(';') : 'padding:5pt 10pt';
+        return `<td${cs}${rs} style="${escapeAttribute(`${cBorderCss};${marginCss};vertical-align:top;${align}${css ? `${css};` : ''}`)}">${xmlChildren(cell, 'p').map(renderParagraph).join('')}</td>`;
+      }).join('')}</tr>`).join('');
+      const columns = xmlChildren(xmlChildren(block, 'tblGrid')[0] || block, 'gridCol').map(c => `<col style="width:${Number(c.getAttribute('w:w') || 0) / 20}pt">`).join('');
+      const tblWidth = props && xmlChildren(props, 'tblW')[0];
+      const widthType = tblWidth?.getAttribute('w:type') || 'dxa';
+      const widthValue = Number(tblWidth?.getAttribute('w:w') || 0);
+      const tableWidth = widthValue > 0 ? widthType === 'pct' ? `${Math.min(100, widthValue / 50)}%` : `${widthValue / 20}pt` : '100%';
+      return `<table style="border-collapse: collapse; table-layout: fixed; margin: 16px auto; width: ${tableWidth}; ${borderCss}">${columns ? `<colgroup>${columns}</colgroup>` : ''}${rows}</table>`;
+    }
+    return '';
+  }).join('');
+  // Turn numbered paragraphs into real nested lists. Keeping consecutive numbering
+  // runs grouped lets the editor and the DOCX exporter recognize their semantics.
+  const listRuns = html.match(/(?:<(?:p|h[1-6])\b[^>]*data-docx-num="[^"]+"[^>]*>[\s\S]*?<\/(?:p|h[1-6])>)+/g) || [];
+  for (const run of listRuns) {
+    const entries = run.match(/<(p|h[1-6])\b([^>]*)>([\s\S]*?)<\/\1>/g) || [];
+    if (!entries.length) continue;
+    const items = entries.map(entry => {
+      const attrs = entry.match(/^<(?:p|h[1-6])\b([^>]*)>/)?.[1] || '';
+      const marker = attrs.match(/data-docx-marker="([^"]*)"/)?.[1] || '';
+      const level = Number(attrs.match(/data-docx-level="(\d+)"/)?.[1] || '0');
+      const format = attrs.match(/data-docx-format="([^"]+)"/)?.[1] || 'bullet';
+      const numId = attrs.match(/data-docx-num="([^"]+)"/)?.[1] || '';
+      const content = entry.replace(/^<(?:p|h[1-6])\b[^>]*>/, '').replace(/<\/(?:p|h[1-6])>$/, '');
+      const tag = format === 'bullet' ? 'ul' : 'ol';
+      const listStyle = format === 'bullet' ? 'disc' : format === 'lowerLetter' ? 'lower-alpha' : format === 'upperLetter' ? 'upper-alpha' : format === 'lowerRoman' ? 'lower-roman' : format === 'upperRoman' ? 'upper-roman' : 'decimal';
+      return { marker, level: Math.max(0, Math.min(8, level)), format, numId, tag, listStyle, content };
     });
-
-    tables.push({ widthPercent, borderColor, cells: merged ? [] : rows });
-  });
-
-  return tables;
+    const renderLists = (start: number, level: number): { html: string; next: number } => {
+      let index = start; const first = items[index];
+      let out = `<${first.tag} data-docx-num="${escapeAttribute(first.numId)}" style="list-style-type:${first.listStyle}">`;
+      while (index < items.length) {
+        const item = items[index];
+        if (item.level < level || item.level !== level || item.tag !== first.tag || item.numId !== first.numId) break;
+        out += `<li data-docx-marker="${escapeAttribute(item.marker)}">${item.content}`;
+        index++;
+        while (index < items.length && items[index].level > level) {
+          const nested = renderLists(index, items[index].level);
+          out += nested.html; index = nested.next;
+        }
+        out += '</li>';
+      }
+      return { html: `${out}</${first.tag}>`, next: index };
+    };
+    let out = ''; let cursor = 0;
+    while (cursor < items.length) {
+      const rootLevel = items[cursor].level;
+      const rendered = renderLists(cursor, rootLevel); out += rendered.html;
+      cursor = rendered.next > cursor ? rendered.next : cursor + 1;
+    }
+    html = html.replace(run, out);
+  }
+  // Pull plain text in XML document order rather than reconstructing it from
+  // rendered blocks (drawing text boxes can be nested between run siblings).
+  const orderedText = xmlDesc(xml.documentElement, 't').map(t => t.textContent || '').join(' ');
+  return { html, rawText: orderedText.replace(/\s+/g, ' ').trim() || rawParts.filter(Boolean).join('\n') };
 }
 
 export async function importDocxFile(file: File): Promise<ImportedDocx> {
   const arrayBuffer = await file.arrayBuffer();
-  let settings: WordPageSettings = { ...DEFAULT_WORD_PAGE_SETTINGS, margins: { ...DEFAULT_WORD_PAGE_SETTINGS.margins } };
-
-  // 1. Extract raw OpenXML paragraph alignments and page breaks from word/document.xml
-  const paragraphAlignments: Array<{ textSnippet: string; align: 'center' | 'right' | 'justify' | 'left' }> = [];
-  // Headings, the Title style, and the document's own body/paragraph styles.
-  const paragraphStyles: Array<{ textSnippet: string; name: string } & DocxRunStyle> = [];
-  const breakSnippets: string[] = [];
-  let header: ParsedDocxHeaderFooter | undefined;
-  let footer: ParsedDocxHeaderFooter | undefined;
-  let tableStyles: DocxTableStyle[] = [];
-  try {
-    const zip = await JSZip.loadAsync(arrayBuffer);
-    const docXmlStr = await zip.file('word/document.xml')?.async('text');
-    if (docXmlStr) {
-      settings = parseDocxPageSettings(docXmlStr);
-      tableStyles = parseDocxTableStyles(docXmlStr);
-      ({ header, footer } = await parseDocxHeaderFooter(zip, docXmlStr));
-      const stylesXml = await zip.file('word/styles.xml')?.async('text');
-      const themeXml = await zip.file('word/theme/theme1.xml')?.async('text');
-      const docxThemeFonts = parseDocxThemeFonts(themeXml);
-      const docxThemeColors = parseDocxThemeColors(themeXml);
-      const docxStyles = parseDocxStyles(stylesXml, docxThemeFonts, docxThemeColors);
-      const defaults = docxStyles.get(DOCX_DEFAULT_STYLE_KEY);
-      const normalStyle = docxStyles.get('Normal') || defaults;
-      const pMatches = docXmlStr.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
-      for (const pXml of pMatches) {
-        const jcMatch = pXml.match(/<w:jc\s+[^>]*w:val="([^"]+)"/);
-        let align: 'center' | 'right' | 'justify' | 'left' = 'left';
-        if (jcMatch) {
-          const val = jcMatch[1].toLowerCase();
-          if (val === 'center') align = 'center';
-          else if (val === 'right') align = 'right';
-          else if (val === 'both' || val === 'distribute') align = 'justify';
-        }
-        const textRuns = Array.from(pXml.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)).map(m => m[1]).join('').trim();
-        if (textRuns) {
-          const snippet = textRuns.slice(0, 40).toLowerCase().replace(/\s+/g, ' ');
-          paragraphAlignments.push({
-            textSnippet: snippet,
-            align
-          });
-
-          // Resolve the paragraph style and the paragraph's own run formatting,
-          // so the body font/size/colour survive the import instead of falling
-          // back to the canvas defaults.
-          const pStyleMatch = pXml.match(/<w:pStyle\s+[^>]*w:val="([^"]+)"/);
-          const pPrBlock = pXml.match(/<w:pPr\b[^>]*>([\s\S]*?)<\/w:pPr>/i)?.[1] || '';
-          const pPrRPr = pPrBlock.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/i)?.[1] || '';
-          const firstRunRPr = pXml.match(/<w:r\b[^>]*>[\s\S]*?<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/i)?.[1] || '';
-          const direct = parseDocxRunProps(pPrRPr || firstRunRPr, docxThemeFonts, docxThemeColors);
-          const info = (pStyleMatch ? docxStyles.get(pStyleMatch[1]) : normalStyle) || normalStyle || defaults;
-          if (!info) continue;
-          const merged: { textSnippet: string; name: string } & DocxRunStyle = {
-            textSnippet: snippet,
-            name: info.name,
-            font: direct.font ?? info.font,
-            sizePt: direct.sizePt ?? info.sizePt,
-            color: direct.color ?? info.color,
-            bold: direct.bold ?? info.bold,
-            italic: direct.italic ?? info.italic
-          };
-          if (merged.font || merged.sizePt !== undefined || merged.color || merged.bold || merged.italic) {
-            paragraphStyles.push(merged);
-          }
-        }
-      }
-
-      // Extract section and page breaks from OpenXML to preserve multi-page sheet layout
-      const sectRegex = /<w:sectPr\b|<w:br\s+[^>]*w:type="page"/g;
-      const allSectMatches: number[] = [];
-      let sMatch: RegExpExecArray | null;
-      while ((sMatch = sectRegex.exec(docXmlStr)) !== null) {
-        allSectMatches.push(sMatch.index);
-      }
-      // All section breaks except the trailing one at the very end of the document body
-      allSectMatches.slice(0, -1).forEach(idx => {
-        const beforeXml = docXmlStr.slice(Math.max(0, idx - 1500), idx);
-        const textMatches = Array.from(beforeXml.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g))
-          .map(m => m[1])
-          .filter(t => t.trim());
-        // Anchor on the paragraph immediately before the break. Joining the last two
-        // runs produced a snippet that also matched an earlier block, which put the
-        // break one block too early.
-        const lastWord = textMatches.length ? textMatches[textMatches.length - 1].trim() : '';
-        if (lastWord) {
-          breakSnippets.push(lastWord.toLowerCase().replace(/\s+/g, ' '));
-        }
-      });
-    }
-  } catch (err) {
-    console.warn('Could not read OpenXML alignments/breaks from DOCX zip:', err);
-  }
-
-  // 2. Convert with Mammoth (support both browser ArrayBuffer and Node.js Buffer)
-  const mammothInput: any = (typeof Buffer !== 'undefined')
-    ? { buffer: Buffer.from(arrayBuffer) }
-    : { arrayBuffer };
-  const result = await mammoth.convertToHtml(mammothInput);
-  const rawTextResult = await mammoth.extractRawText(mammothInput);
-  
-  const rawText = rawTextResult.value || '';
-  const words = rawText.trim().split(/\s+/).filter(Boolean).length;
-  const fileNameWithoutExt = file.name.replace(/\.[^/.]+$/, '');
-
-  let html = result.value;
-  if (!html || !html.trim()) {
-    html = `<p>${rawText || 'Document content imported.'}</p>`;
-  }
-
-  function isMatchingSnippet(text: string, snippet: string): boolean {
-    if (!text || !snippet) return false;
-    const tNorm = text.toLowerCase().replace(/[^\w\s]/g, '').trim();
-    const sNorm = snippet.toLowerCase().replace(/[^\w\s]/g, '').trim();
-    if (!tNorm || !sNorm) return false;
-    return (
-      tNorm === sNorm ||
-      tNorm.startsWith(sNorm) ||
-      sNorm.startsWith(tNorm) ||
-      (sNorm.length >= 8 && tNorm.includes(sNorm)) ||
-      (tNorm.length >= 8 && sNorm.includes(tNorm))
-    );
-  }
-
-  // 3. Post-process HTML to restore paragraph alignments, center tables, and center images
-  try {
-    if (typeof DOMParser !== 'undefined') {
-      const parser = new DOMParser();
-      const docDom = parser.parseFromString(`<div>${html}</div>`, 'text/html');
-      const container = docDom.body.firstElementChild;
-
-      if (container) {
-        // Restore paragraph and heading alignments
-        const textBlockElements = container.querySelectorAll('p, h1, h2, h3, h4, h5, h6, blockquote');
-        textBlockElements.forEach((el, idx) => {
-          const rawElText = (el.textContent || '').trim();
-          if (!rawElText) return;
-
-          let matchedAlign: 'center' | 'right' | 'justify' | 'left' = 'left';
-          const match = paragraphAlignments.find(p => p.align !== 'left' && isMatchingSnippet(rawElText, p.textSnippet));
-          if (match) {
-            matchedAlign = match.align;
-          } else if (idx < paragraphAlignments.length && paragraphAlignments[idx].align !== 'left') {
-            if (isMatchingSnippet(rawElText, paragraphAlignments[idx].textSnippet)) {
-              matchedAlign = paragraphAlignments[idx].align;
-            }
-          }
-
-          if (matchedAlign !== 'left') {
-            const currentStyle = el.getAttribute('style') || '';
-            el.setAttribute('style', `${currentStyle ? currentStyle + '; ' : ''}text-align: ${matchedAlign};`);
-          }
-        });
-
-        // Restore the document's own body font, paragraph styles, heading sizes
-        // and the Title style.
-        if (paragraphStyles.length > 0) {
-          const styledBlocks = Array.from(container.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li'));
-          styledBlocks.forEach(el => {
-            const rawElText = (el.textContent || '').trim();
-            if (!rawElText) return;
-            const match = paragraphStyles.find(s => isMatchingSnippet(rawElText, s.textSnippet));
-            if (!match) return;
-
-            const isTitle = /(^|\s)title(\s|$)/i.test(match.name);
-            let target: HTMLElement = el as HTMLElement;
-
-            // Mammoth renders the Word "Title" style as a plain paragraph. Promote it
-            // to a heading so it gets the document Title look instead of body text.
-            if (isTitle && el.tagName.toLowerCase() !== 'h1') {
-              const h1 = docDom.createElement('h1');
-              while (el.firstChild) h1.appendChild(el.firstChild);
-              Array.from(el.attributes).forEach(attr => h1.setAttribute(attr.name, attr.value));
-              el.replaceWith(h1);
-              target = h1;
-            }
-            if (isTitle) target.classList.add('office-doc-title');
-
-            const styleBits: string[] = [];
-            if (match.sizePt) styleBits.push(`font-size: ${match.sizePt}pt;`);
-            if (match.font) styleBits.push(`font-family: '${match.font.replace(/'/g, "\\'")}';`);
-            if (match.color) styleBits.push(`color: ${match.color};`);
-            if (match.bold) styleBits.push('font-weight: 700;');
-            if (match.italic) styleBits.push('font-style: italic;');
-            if (styleBits.length > 0) {
-              const currentStyle = target.getAttribute('style') || '';
-              target.setAttribute('style', `${currentStyle ? currentStyle + '; ' : ''}${styleBits.join(' ')}`);
-            }
-          });
-        }
-
-        // Restore and normalize table alignments & styling
-        const tables = container.querySelectorAll('table');
-        tables.forEach((tbl) => {
-          const currentTblStyle = tbl.getAttribute('style') || '';
-          tbl.setAttribute(
-            'style',
-            `${currentTblStyle ? currentTblStyle + '; ' : ''}border-collapse: collapse; margin: 16px auto; width: 100%; border: 1px solid #cbd5e1;`
-          );
-
-          // Detect columns that are entirely numeric in the body
-          const rows = Array.from(tbl.querySelectorAll('tr'));
-          const numericCols = new Set<number>();
-          const colStats = new Map<number, { total: number; numeric: number }>();
-          rows.forEach((row, rIdx) => {
-            if (rIdx === 0) return;
-            const cells = Array.from(row.querySelectorAll('td, th'));
-            cells.forEach((c, cIdx) => {
-              const txt = (c.textContent || '').trim();
-              if (txt) {
-                const stat = colStats.get(cIdx) || { total: 0, numeric: 0 };
-                stat.total++;
-                if (/^[\$€£¥]?\s*[-+]?\d[\d,]*\.?\d*\s*[%xX]?$/.test(txt)) {
-                  stat.numeric++;
-                }
-                colStats.set(cIdx, stat);
-              }
-            });
-          });
-          colStats.forEach((stat, cIdx) => {
-            if (stat.total > 0 && stat.numeric === stat.total) {
-              numericCols.add(cIdx);
-            }
-          });
-
-          // Header cells
-          const headers = Array.from(tbl.querySelectorAll('th'));
-          headers.forEach((th, cIdx) => {
-            const cur = th.getAttribute('style') || '';
-            const isNum = numericCols.has(cIdx);
-            th.setAttribute(
-              'style',
-              `${cur ? cur + '; ' : ''}border: 1px solid #cbd5e1; padding: 6pt 10pt; background-color: #f1f5f9; font-weight: 700; text-align: ${isNum ? 'right' : 'left'};`
-            );
-          });
-
-          // Body cells
-          const cells = Array.from(tbl.querySelectorAll('td'));
-          cells.forEach((td) => {
-            const cur = td.getAttribute('style') || '';
-            const txt = (td.textContent || '').trim();
-            const isNumeric = /^[\$€£¥]?\s*[-+]?\d[\d,]*\.?\d*\s*[%xX]?$/.test(txt);
-            const alignStyle = isNumeric ? 'text-align: right;' : 'text-align: left;';
-            td.setAttribute(
-              'style',
-              `${cur ? cur + '; ' : ''}border: 1px solid #cbd5e1; padding: 5pt 10pt; vertical-align: top; ${alignStyle}`
-            );
-          });
-        });
-
-        // Apply the source table geometry and fills (Mammoth keeps the cells but
-        // drops widths, shading and the original border colour).
-        container.querySelectorAll('table').forEach((tbl, tableIndex) => {
-          const source = tableStyles[tableIndex];
-          if (!source) return;
-          const tableBits: string[] = [];
-          if (source.widthPercent) tableBits.push(`width: ${source.widthPercent.toFixed(2)}%;`);
-          if (source.borderColor) tableBits.push(`border-color: #${source.borderColor};`);
-          if (tableBits.length > 0) {
-            const current = tbl.getAttribute('style') || '';
-            tbl.setAttribute('style', `${current ? current + '; ' : ''}${tableBits.join(' ')}`);
-          }
-
-          const rows = Array.from(tbl.querySelectorAll('tr'));
-          rows.forEach((row, rowIndex) => {
-            const sourceRow = source.cells[rowIndex];
-            if (!sourceRow) return;
-            Array.from(row.children).forEach((cell, cellIndex) => {
-              const sourceCell = sourceRow[cellIndex];
-              if (!sourceCell) return;
-              const bits: string[] = [];
-              if (sourceCell.shading) bits.push(`background-color: ${sourceCell.shading};`);
-              if (sourceCell.widthPercent) bits.push(`width: ${sourceCell.widthPercent.toFixed(2)}%;`);
-              if (source.borderColor) bits.push(`border-color: #${source.borderColor};`);
-              if (bits.length > 0) {
-                const current = cell.getAttribute('style') || '';
-                cell.setAttribute('style', `${current ? current + '; ' : ''}${bits.join(' ')}`);
-              }
-            });
-          });
-        });
-
-        // Center images
-        const images = Array.from(container.querySelectorAll('img'));
-        images.forEach((img) => {
-          const curImgStyle = img.getAttribute('style') || '';
-          img.setAttribute(
-            'style',
-            `${curImgStyle ? curImgStyle + '; ' : ''}max-width: 100%; height: auto; display: block; margin: 12px auto; border-radius: 4px;`
-          );
-          const parentP = img.closest('p');
-          if (parentP && parentP.textContent?.trim() === '') {
-            parentP.setAttribute('style', 'text-align: center; margin: 14px 0;');
-          }
-        });
-
-        // Insert explicit page breaks matching document sections.
-        // The marker has to be the EXPLICIT variant: the canvas strips every
-        // `office-page-break` div as a soft break before it paginates, so a real
-        // Word page break marked that way was silently ignored and the document
-        // never split into pages.
-        if (breakSnippets.length > 0) {
-          const allBlocks = Array.from(container.querySelectorAll('p, table, h1, h2, h3, h4, h5, h6, blockquote'));
-          breakSnippets.forEach(snippet => {
-            const found = allBlocks.find(b => {
-              const bText = (b.textContent || '').toLowerCase().replace(/\s+/g, ' ');
-              return isMatchingSnippet(bText, snippet);
-            });
-            if (!found) return;
-
-            // Hoist the break to the top level. A break left inside a table cell can
-            // never be honoured: the canvas paginates top-level blocks, and a break
-            // inside a cell would cut the table in half.
-            let anchor: Element = found;
-            while (anchor.parentElement && anchor.parentElement !== container) {
-              anchor = anchor.parentElement;
-            }
-            const next = anchor.nextElementSibling;
-            if (next && (next.classList.contains('office-explicit-page-break') || next.getAttribute('data-explicit-break') === '1')) {
-              return;
-            }
-            const breakEl = docDom.createElement('div');
-            breakEl.className = 'office-explicit-page-break';
-            breakEl.setAttribute('data-explicit-break', '1');
-            breakEl.setAttribute('style', 'page-break-after: always; display: none;');
-            anchor.after(breakEl);
-          });
-        }
-
-        html = container.innerHTML;
-      }
-    } else {
-      // Universal regex-based fallback for Node.js / non-browser test environments
-      html = html.replace(/<table\b([^>]*)>/gi, (_m, attrs) => {
-        const cleanAttrs = attrs.replace(/\s*style="[^"]*"/gi, '');
-        return `<table style="border-collapse: collapse; margin: 16px auto; width: 100%; border: 1px solid #cbd5e1;"${cleanAttrs}>`;
-      });
-      html = html.replace(/<th\b([^>]*)>([\s\S]*?)<\/th>/gi, (_m, attrs, content) => {
-        const cleanAttrs = attrs.replace(/\s*style="[^"]*"/gi, '');
-        return `<th style="border: 1px solid #cbd5e1; padding: 6pt 10pt; background-color: #f1f5f9; font-weight: 700; text-align: left;"${cleanAttrs}>${content}</th>`;
-      });
-      html = html.replace(/<td\b([^>]*)>([\s\S]*?)<\/td>/gi, (_m, attrs, content) => {
-        const txt = content.replace(/<[^>]+>/g, '').trim();
-        const isNum = /^[\$€£¥]?\s*[-+]?\d[\d,]*\.?\d*\s*[%xX]?$/.test(txt);
-        const cleanAttrs = attrs.replace(/\s*style="[^"]*"/gi, '');
-        return `<td style="border: 1px solid #cbd5e1; padding: 5pt 10pt; vertical-align: top; text-align: ${isNum ? 'right' : 'left'};"${cleanAttrs}>${content}</td>`;
-      });
-      if (paragraphAlignments.length > 0) {
-        html = html.replace(/<(p|h[1-6]|blockquote)\b([^>]*)>([\s\S]*?)<\/\1>/gi, (full, tag, attrs, content) => {
-          const txt = content.replace(/<[^>]+>/g, '').trim();
-          const match = paragraphAlignments.find(p => p.align !== 'left' && isMatchingSnippet(txt, p.textSnippet));
-          if (match) {
-            const cleanAttrs = attrs.replace(/\s*style="[^"]*"/gi, '');
-            return `<${tag} style="text-align: ${match.align};"${cleanAttrs}>${content}</${tag}>`;
-          }
-          return full;
-        });
-      }
-      html = html.replace(/<img\b([^>]*)>/gi, (_m, attrs) => {
-        const cleanAttrs = attrs.replace(/\s*style="[^"]*"/gi, '');
-        return `<img style="max-width: 100%; height: auto; display: block; margin: 12px auto; border-radius: 4px;"${cleanAttrs}>`;
-      });
-    }
-  } catch (domErr) {
-    console.warn('Alignment post-processing failed:', domErr);
-  }
-
-  return {
-    html,
-    rawText,
-    title: fileNameWithoutExt,
-    wordCount: words,
-    settings,
-    header: header ? {
-      enabled: true,
-      text: header.text,
-      showPageNumber: header.showPageNumber,
-      align: header.align
-    } : undefined,
-    footer: footer ? {
-      enabled: true,
-      text: footer.text,
-      showPageNumber: footer.showPageNumber,
-      align: footer.align
-    } : undefined
+  const zip = await JSZip.loadAsync(arrayBuffer);
+  const docFile = zip.file('word/document.xml');
+  if (!docFile) throw new Error('DOCX is missing word/document.xml');
+  const documentXml = await docFile.async('text');
+  const stylesXml = await zip.file('word/styles.xml')?.async('text') || '';
+  const relsXml = await zip.file('word/_rels/document.xml.rels')?.async('text') || '';
+  const media = new Map<string, string>();
+  const b64 = (bytes: Uint8Array) => {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
   };
+  for (const path of Object.keys(zip.files).filter(p => p.startsWith('word/media/') && !zip.files[p].dir)) {
+    const bytes = await zip.file(path)!.async('uint8array');
+    const ext = path.split('.').pop()?.toLowerCase();
+    const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : ext === 'svg' ? 'image/svg+xml' : 'image/png';
+    media.set(path, `data:${mime};base64,${b64(bytes)}`);
+  }
+  const numberingXml = await zip.file('word/numbering.xml')?.async('text') || '';
+  const themeXml = await zip.file('word/theme/theme1.xml')?.async('text') || '';
+  const converted = ooxmlHtml(documentXml, stylesXml, relsXml, media, numberingXml, themeXml);
+  const settings = parseDocxPageSettings(documentXml);
+  const rawText = converted.rawText;
+  const wordCount = rawText.trim().split(/\s+/).filter(Boolean).length;
+  const relParser = typeof DOMParser !== 'undefined' ? new DOMParser() : new XmlDOMParser();
+  const relDoc = relParser.parseFromString(repairUnknownXmlEntities(relsXml || '<Relationships/>'), 'application/xml');
+  const targets = new Map<string, string>();
+  Array.from(relDoc.getElementsByTagName('*')).filter(e => e.localName === 'Relationship').forEach(e => targets.set(e.getAttribute('Id') || '', e.getAttribute('Target') || ''));
+  const docParser = typeof DOMParser !== 'undefined' ? new DOMParser() : new XmlDOMParser();
+  const docDom = docParser.parseFromString(repairUnknownXmlEntities(documentXml), 'application/xml');
+  const allSections = Array.from(docDom.getElementsByTagNameNS('*', 'sectPr'));
+  const headerRefs = allSections.flatMap(s => xmlChildren(s, 'headerReference'));
+  const footerRefs = allSections.flatMap(s => xmlChildren(s, 'footerReference'));
+  const extractHF = async (refs: any[], kind: 'header' | 'footer'): Promise<import('../types/document').WordHeaderFooter | undefined> => {
+    if (!refs.length) return undefined;
+    const renderedByType = new Map<string, { html: string; text: string; hasPageNumber: boolean; align: 'left' | 'center' | 'right' }>();
+    for (const ref of refs) {
+      const id = ref.getAttribute('r:id') || ref.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+      const target = id && targets.get(id);
+      const path = target ? `word/${target}`.replace('word/word/', 'word/') : '';
+      const sourceXml = path && await zip.file(path)?.async('text');
+      if (!sourceXml) continue;
+      // Tag the cached result of each page field so the canvas can number every
+      // page and the export can write a live field back in the same spot.
+      const hasPageNumber = /<w:instrText[^>]*>[^<]*\bPAGE\b|<w:fldSimple[^>]*w:instr="\s*PAGE\b/i.test(sourceXml);
+      const tag = (field: string, chunk: string) => chunk.replace(/(<w:t(?:\s[^>]*)?>)([^<]*)(<\/w:t>)/, `$1\uE000${field.toUpperCase()}\uE001$2\uE002$3`);
+      const xml = sourceXml
+        .replace(/<w:fldSimple[^>]*w:instr="\s*(PAGE|NUMPAGES)\b[^"]*"[^>]*>[\s\S]*?<\/w:fldSimple>/gi, (chunk, field) => tag(field, chunk.replace(/^<w:fldSimple[^>]*>|<\/w:fldSimple>$/g, '')))
+        .replace(/\b(PAGE|NUMPAGES)\b[^<]*<\/w:instrText>[\s\S]*?w:fldCharType="separate"[\s\S]*?<w:t(?:\s[^>]*)?>[^<]*<\/w:t>/gi, (chunk, field) => {
+          const at = chunk.lastIndexOf('<w:t');
+          return chunk.slice(0, at) + tag(field, chunk.slice(at));
+        });
+      const withFields = (html: string) => html.replace(/\uE000(\w+)\uE001([^\uE002]*)\uE002/g, '<span data-page-field="$1">$2</span>');
+      const d = docParser.parseFromString(repairUnknownXmlEntities(xml), 'application/xml');
+      const text = Array.from(d.getElementsByTagNameNS('*', 't')).map((t: any) => t.textContent || '').join('').replace(/\uE000\w+\uE001|\uE002/g, '');
+      const relPath = path.replace(/\.xml$/, '.xml.rels').replace(`word/${kind}`, `word/_rels/${kind}`);
+      const hfRels = await zip.file(relPath)?.async('text') || '';
+      const rendered = ooxmlHtml(xml, stylesXml, hfRels, media, numberingXml, themeXml);
+      const jc = d.getElementsByTagNameNS('*', 'jc')[0] as any;
+      const value = jc ? jc.getAttribute('w:val') || jc.getAttribute('val') : '';
+      const align = value === 'center' ? 'center' : value === 'right' || value === 'end' ? 'right' : 'left';
+      renderedByType.set(ref.getAttribute('w:type') || 'default', { html: withFields(rendered.html), text: text.trim(), hasPageNumber, align });
+    }
+    const standard = renderedByType.get('default') || renderedByType.values().next().value;
+    if (!standard) return { enabled: true, text: '' };
+    return {
+      enabled: true,
+      text: [...renderedByType.values()].map(v => v.text).join(' '),
+      html: renderedByType.get('default')?.html || standard.html,
+      firstPageHtml: renderedByType.get('first')?.html,
+      evenPageHtml: renderedByType.get('even')?.html,
+      showPageNumber: [...renderedByType.values()].some(v => v.hasPageNumber),
+      align: standard.align
+    };
+  };
+  const [header, footer] = await Promise.all([extractHF(headerRefs, 'header'), extractHF(footerRefs, 'footer')]);
+  return { html: converted.html || `<p>${escapeHtml(rawText || 'Document content imported.')}</p>`, rawText, title: file.name.replace(/\.[^/.]+$/, ''), wordCount, settings, header, footer };
 }

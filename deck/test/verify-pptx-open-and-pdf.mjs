@@ -116,11 +116,12 @@ async function buildPowerPointStyleFixture() {
 </p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`;
 
   const slide = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:sld xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}"><p:cSld><p:spTree>
+<p:sld xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="F2F2F2"/></a:solidFill></p:bgPr></p:bg><p:spTree>
   <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
   <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
   ${placeholder(2, 'Title 1', 'title', null, null, null, 'Quarterly Business Review')}
   ${placeholder(3, 'Content Placeholder 2', 'body', 1, null, null, 'Revenue grew 24% across every region this quarter.')}
+  <p:sp><p:nvSpPr><p:cNvPr id="4" name="Rich Run Regression"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="2286000" y="5600000"/><a:ext cx="4572000" cy="685800"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:buChar char="•"/></a:pPr><a:r><a:rPr b="1"><a:solidFill><a:srgbClr val="008000"/></a:solidFill></a:rPr><a:t>Bold green</a:t></a:r><a:r><a:rPr><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:rPr><a:t> plain blue</a:t></a:r></a:p></p:txBody></p:sp>
 </p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
 
   const zip = new JSZip();
@@ -798,6 +799,7 @@ app.whenReady().then(async () => {
     const fixtureObjects = fixtureSlides.flatMap((s) => s.objects);
     const titleObj = fixtureObjects.find((o) => (o.text || '').includes('Quarterly Business Review'));
     const bodyObj = fixtureObjects.find((o) => (o.text || '').includes('Revenue grew 24%'));
+    const richObj = fixtureObjects.find((o) => (o.text || '').includes('Bold green'));
 
     // The layout overrides the master, so the layout geometry is what must win.
     const expectTitle = { x: 90, y: 63, w: 780, h: 90 };
@@ -825,6 +827,9 @@ app.whenReady().then(async () => {
       !!titleObj && near(titleObj.fontSize, 44, 0.6) && !!bodyObj && near(bodyObj.fontSize, 28, 0.6),
       `title ${titleObj ? titleObj.fontSize : 'n/a'}px, body ${bodyObj ? bodyObj.fontSize : 'n/a'}px (want 44 / 28)`
     );
+    check('Explicit slide background is preserved', fixtureSlides[0].background.value.toLowerCase() === '#f2f2f2', fixtureSlides[0].background.value);
+    check('Imported paragraph bullet is retained', richObj?.bulletStyle === '•', richObj?.bulletStyle || 'missing');
+    check('Imported run-level bold and colour are retained', !!richObj?.textRuns?.[0]?.[0]?.bold && richObj.textRuns[0][0].color?.toLowerCase() === '#008000' && richObj.textRuns[0][1].color?.toLowerCase() === '#0000ff', JSON.stringify(richObj?.textRuns?.[0] || []));
 
     section('THEME, MASTER AND GROUP FIDELITY');
     const designTitle = `Designed Deck Fixture ${Date.now()}`;

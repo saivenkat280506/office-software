@@ -417,6 +417,23 @@ npm --prefix word run test:open-pdf
 npm run test:open-pdf
 ```
 
+### PDF to Word: the two options
+
+Opening a PDF in Word always asks how it should become a Word document:
+
+| Option | What it produces |
+| --- | --- |
+| **Extract the text** | The text is read from the PDF and rebuilt as tidy, editable blocks — real headings, paragraphs, lists and tables. Coloured bands stay as the background of the text that sits on them. |
+| **Keep it exactly as the PDF** | Every page is reproduced as a picture of that page (≈144 DPI), with the text on top as an invisible but selectable layer. The exported Word file holds the page pictures and the text as hidden text, so the pages look identical to the PDF. |
+
+The check drives the real app: it opens the sample PDF, picks each option, and
+compares the result with the source PDF — word by word for the text, pixel by
+pixel for the reproduced pages — including the exported Word file.
+
+```bash
+npm --prefix word run test:pdf-modes
+```
+
 ---
 
 ## Production Builds

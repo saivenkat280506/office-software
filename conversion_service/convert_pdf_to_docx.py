@@ -15,6 +15,16 @@ def convert_pdf_to_docx(input_pdf: str, output_docx: str, password: str = None) 
     try:
         from pdf2docx import Converter
 
+        # Keep CLI/Electron conversions on the same TJ word-spacing repair as
+        # the FastAPI converter. This script is invoked by absolute path, so
+        # expose the workspace package root explicitly.
+        import importlib.util
+        spacing_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "converters", "pdf_text_spacing.py")
+        spacing_spec = importlib.util.spec_from_file_location("pdf_text_spacing", spacing_path)
+        spacing_module = importlib.util.module_from_spec(spacing_spec)
+        spacing_spec.loader.exec_module(spacing_module)
+        spacing_module.restore_pdf2docx_word_spacing()
+
         os.makedirs(os.path.dirname(os.path.abspath(output_docx)), exist_ok=True)
 
         cv = Converter(input_pdf, password=password)

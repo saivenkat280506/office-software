@@ -141,7 +141,16 @@ function buildLineFromSpans(spans: PdfSpan[]): PdfLine {
   const maxX = Math.max(...spans.map(s => s.bbox.x + s.bbox.width));
   const maxY = Math.max(...spans.map(s => s.bbox.y + s.bbox.height));
 
-  const text = spans.map(s => s.text).join(' ').trim();
+  const text = spans.reduce((out, span, index) => {
+    const piece = span.text.trim();
+    if (!piece) return out;
+    if (!out) return piece;
+    const previous = spans[index - 1];
+    const gap = span.bbox.x - (previous.bbox.x + previous.bbox.width);
+    const joinsHyphen = /[-‐‑]$/.test(out) || /^[-‐‑]/.test(piece);
+    const likelyWordGap = gap > Math.max(1.25, Math.min(previous.fontSize, span.fontSize) * 0.16);
+    return out + (likelyWordGap && !joinsHyphen ? ' ' : '') + piece;
+  }, '').trim();
 
   // Detect list item
   const bulletMatch = text.match(/^([•\u2022\u25cf\u25cb\u25a0\-–—]|\d+[\.\)]|[a-zA-Z][\.\)])\s+/);

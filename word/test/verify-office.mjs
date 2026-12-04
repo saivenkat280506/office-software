@@ -15,7 +15,7 @@ const __dirname = path.dirname(__filename);
 import { parseMarkdownString } from '../src/services/markdownToWordService.ts';
 import { parseMarkdownToDeck } from '../../deck/src/services/markdownToDeckService.ts';
 import { importDocxFile } from '../src/services/docxService.ts';
-import { convertPdfToWord, shouldUseNativePdfLayout, calculatePdfTextCoverage, auditPdfDocxText } from '../src/services/pdfToWordService.ts';
+import { convertPdfToWord, shouldUseNativePdfLayout, calculatePdfTextCoverage, calculatePdfTextOrderFidelity, auditPdfDocxText } from '../src/services/pdfToWordService.ts';
 import { cleanAndSanitizePastedHtml, stripRawCssDeclarations } from '../src/services/smartContentParser.ts';
 
 console.log('=== STARTING OFFICE STUDIO AUTOMATED VERIFICATION SUITE ===\n');
@@ -320,6 +320,8 @@ async function testPdfConversionQualityAudit() {
   console.log('[TEST 12] Testing PDF-to-DOCX content-loss audit and fallback routing...');
   const coverage = calculatePdfTextCoverage('Hiring hiring 2026', 'Hiring 2026');
   if (coverage !== 2 / 3) throw new Error(`Repeated source words must count independently (got ${coverage})`);
+  const orderFidelity = calculatePdfTextOrderFidelity('alpha beta gamma delta', 'gamma delta alpha beta');
+  if (orderFidelity !== 2 / 3) throw new Error(`Audit should detect source-order loss (got ${orderFidelity})`);
   if (calculatePdfTextCoverage('Résumé — café', 'resume cafe') !== 0) {
     throw new Error('Audit should not silently claim exact coverage when diacritics were lost');
   }
@@ -697,6 +699,20 @@ SMAP, SMOS: 0.125° , daily
   console.log('  -> [PASS] Smart Content Parser & Editorial Sanitization test passed successfully.\n');
 }
 
+async function testDocxExplicitOffToggles() {
+  console.log('[TEST 14] Testing DOCX runs that switch bold/italic/underline explicitly off...');
+  const zip = await JSZip.loadAsync(await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph('placeholder')] }] })));
+  const xml = await zip.file('word/document.xml').async('string');
+  const run = '<w:p><w:pPr><w:spacing w:line="280" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:b w:val="0"/><w:i w:val="false"/><w:u w:val="none"/></w:rPr><w:t>plain words</w:t></w:r><w:r><w:hyperlink><w:r><w:t> linked words</w:t></w:r></w:hyperlink></w:r></w:p>';
+  zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*?(?=<w:sectPr|<\/w:body>)/, `<w:body>${run}`));
+  const buffer = await zip.generateAsync({ type: 'uint8array' });
+  const { html } = await importDocxFile({ name: 'off.docx', arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) });
+  if (!html.includes('plain words') || !html.includes('linked words')) throw new Error(`Run text lost: ${html}`);
+  if (/<em>|<strong>|font-style:italic|font-weight:bold|text-decoration:underline/.test(html)) throw new Error(`Switched-off formatting was applied: ${html}`);
+  if (!html.includes('line-height:14pt')) throw new Error(`Exact line height not kept as a length: ${html}`);
+  console.log('  -> [PASS] Explicitly disabled formatting stays disabled.\n');
+}
+
 async function runAll() {
   try {
     await testWordDocxRoundtrip();
@@ -712,7 +728,8 @@ async function runAll() {
     await testPdfMergedTableFallbackDetection();
     await testPdfConversionQualityAudit();
     await testPdfVisualFidelityModeRouting();
-    console.log('=== ALL TESTS PASSED SUCCESSFULLY (13/13) ===');
+    await testDocxExplicitOffToggles();
+    console.log('=== ALL TESTS PASSED SUCCESSFULLY (14/14) ===');
     process.exit(0);
   } catch (err) {
     console.error('Test failure:', err);

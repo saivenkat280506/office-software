@@ -72,7 +72,11 @@ export async function exportPresentationToPptx(doc: PresentationDocument): Promi
       if (obj.type === 'textbox') {
         const colorHex = toPptxHex(obj.fontColor) || 'ffffff';
         const fontFace = (obj.fontFamily || 'Segoe UI').split(',')[0].trim().replace(/["']/g, '') || 'Segoe UI';
-        pptSlide.addText(obj.text || '', {
+        const richRuns = obj.textRuns?.length ? obj.textRuns.flatMap((paragraph, pIndex) => [
+          ...paragraph.map(run => run.break ? { text: '', options: { breakLine: true } } : { text: run.text, options: { bold: run.bold, italic: run.italic, color: toPptxHex(run.color) || undefined, fontFace: run.fontFamily, fontSize: run.fontSize ? Math.round(run.fontSize * 0.75) : undefined } }),
+          ...(pIndex < obj.textRuns!.length - 1 ? [{ text: '', options: { breakLine: true } }] : [])
+        ]) : undefined;
+        pptSlide.addText(richRuns || obj.text || '', {
           x,
           y,
           w,
@@ -152,16 +156,18 @@ export async function exportPresentationToPptx(doc: PresentationDocument): Promi
           y,
           w,
           h,
-          rotate: obj.rotation || 0
+          rotate: obj.rotation || 0,
+          flipH: obj.flipH,
+          flipV: obj.flipV,
         });
       } else if (obj.type === 'table' && obj.tableData) {
-        const rows = obj.tableData.map((row) =>
-          row.map((cellText) => ({
+        const rows = obj.tableData.map((row, rIdx) =>
+          row.map((cellText, cIdx) => ({
             text: cellText,
-            options: { fontSize: 12, border: { pt: 1, color: 'CCCCCC' } }
+            options: { fontSize: obj.tableCellStyles?.[rIdx]?.[cIdx]?.fontSize || 12, bold: obj.tableCellStyles?.[rIdx]?.[cIdx]?.bold, color: toPptxHex(obj.tableCellStyles?.[rIdx]?.[cIdx]?.color), fill: toPptxHex(obj.tableCellStyles?.[rIdx]?.[cIdx]?.fill) ? { color: toPptxHex(obj.tableCellStyles?.[rIdx]?.[cIdx]?.fill) } : undefined, border: { pt: 1, color: 'CCCCCC' } }
           }))
         );
-        pptSlide.addTable(rows, { x, y, w, h });
+        pptSlide.addTable(rows, { x, y, w, h, colW: obj.tableColumnWidths?.map(px => px / PIXELS_PER_INCH_X), rowH: obj.tableRowHeights?.map(px => px / PIXELS_PER_INCH_Y) });
       }
     });
   });
@@ -176,12 +182,6 @@ function xmlChildrenByName(parent: Element, name: string): Element[] {
 
 function xmlDescendant(parent: Element, name: string): Element | null {
   return Array.from(parent.getElementsByTagNameNS('*', name))[0] || parent.querySelector(name) || parent.querySelector(`a\\:${name}`);
-}
-
-function xmlDirectChild(parent: Element, name: string): Element | null {
-  return Array.from(parent.children).find(child =>
-    child.localName === name || child.tagName === name || child.tagName.endsWith(`:${name}`)
-  ) || null;
 }
 
 function xmlAttr(element: Element | null, name: string): string {
@@ -231,7 +231,6 @@ const DEFAULT_SCHEME_COLORS: Record<string, string> = {
 };
 
 type SchemeColors = Record<string, string>;
-type ThemeFonts = { major?: string; minor?: string };
 
 function parseThemeColors(themeXml: string | null | undefined): SchemeColors {
   const colors: SchemeColors = { ...DEFAULT_SCHEME_COLORS };
@@ -262,146 +261,39 @@ function parseThemeColors(themeXml: string | null | undefined): SchemeColors {
         if (target && colors[target]) colors[name] = colors[target];
       }
     });
+    const major = doc.getElementsByTagNameNS('*', 'majorFont')[0]?.getElementsByTagNameNS('*', 'latin')[0]?.getAttribute('typeface');
+    const minor = doc.getElementsByTagNameNS('*', 'minorFont')[0]?.getElementsByTagNameNS('*', 'latin')[0]?.getAttribute('typeface');
+    if (major) colors.__majorFont = major;
+    if (minor) colors.__minorFont = minor;
   } catch {
     // A malformed theme must not break the import; the defaults stay in place.
   }
   return colors;
 }
 
-/** The heading/body typefaces the presentation's own theme declares. */
-function parseThemeFonts(themeXml: string | null | undefined): ThemeFonts {
-  const fonts: ThemeFonts = {};
-  if (!themeXml) return fonts;
-  try {
-    const doc = new DOMParser().parseFromString(themeXml, 'application/xml');
-    const read = (kind: 'majorFont' | 'minorFont'): string | undefined => {
-      const group = doc.getElementsByTagNameNS('*', kind)[0];
-      if (!group) return undefined;
-      const latin = Array.from(group.children).find(child => (child.localName || '') === 'latin');
-      const typeface = latin?.getAttribute('typeface') || '';
-      return typeface && !typeface.startsWith('+') ? typeface : undefined;
-    };
-    fonts.major = read('majorFont');
-    fonts.minor = read('minorFont');
-  } catch {
-    // The defaults below are used when the theme is unreadable.
-  }
-  return fonts;
-}
-
-function hexToRgb(hex: string): [number, number, number] {
-  const clean = hex.replace('#', '');
-  return [
-    parseInt(clean.slice(0, 2), 16) || 0,
-    parseInt(clean.slice(2, 4), 16) || 0,
-    parseInt(clean.slice(4, 6), 16) || 0
-  ];
-}
-
-function rgbToHex(r: number, g: number, b: number): string {
-  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-  return `#${[r, g, b].map(v => clamp(v).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
-}
-
-function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const max = Math.max(rn, gn, bn);
-  const min = Math.min(rn, gn, bn);
-  const l = (max + min) / 2;
-  if (max === min) return [0, 0, l];
-  const d = max - min;
-  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h: number;
-  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
-  else if (max === gn) h = (bn - rn) / d + 2;
-  else h = (rn - gn) / d + 4;
-  return [h / 6, s, l];
-}
-
-function hslToRgb(h: number, s: number, l: number): [number, number, number] {
-  if (s === 0) {
-    const v = l * 255;
-    return [v, v, v];
-  }
-  const hue2rgb = (p: number, q: number, t: number): number => {
-    if (t < 0) t += 1;
-    if (t > 1) t -= 1;
-    if (t < 1 / 6) return p + (q - p) * 6 * t;
-    if (t < 1 / 2) return q;
-    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-    return p;
-  };
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-  const p = 2 * l - q;
-  return [hue2rgb(p, q, h + 1 / 3) * 255, hue2rgb(p, q, h) * 255, hue2rgb(p, q, h - 1 / 3) * 255];
-}
-
-/**
- * PowerPoint writes most theme colours through modifiers (`lumMod`, `lumOff`,
- * `tint`, `shade`, `satMod`) instead of literal RGB. Ignoring them made a slide
- * that uses "accent1, lighter 40%" render as the unmodified accent — a visible
- * difference from the file. This applies the same HSL transforms PowerPoint does.
- */
-function applyColorTransforms(hex: string, colorEl: Element | null): string {
-  if (!colorEl) return hex;
-  let [r, g, b] = hexToRgb(hex);
-  let [h, s, l] = rgbToHsl(r, g, b);
-  let changed = false;
-
-  const readPercent = (name: string): number | undefined => {
-    const el = Array.from(colorEl.children).find(child => (child.localName || '') === name);
-    if (!el) return undefined;
-    const value = Number(el.getAttribute('val'));
-    return Number.isFinite(value) ? value / 100000 : undefined;
-  };
-
-  const lumMod = readPercent('lumMod');
-  if (lumMod !== undefined) { l = Math.max(0, Math.min(1, l * lumMod)); changed = true; }
-  const lumOff = readPercent('lumOff');
-  if (lumOff !== undefined) { l = Math.max(0, Math.min(1, l + lumOff)); changed = true; }
-  const satMod = readPercent('satMod');
-  if (satMod !== undefined) { s = Math.max(0, Math.min(1, s * satMod)); changed = true; }
-  const tint = readPercent('tint');
-  if (tint !== undefined) { s = Math.max(0, s * tint); l = l + (1 - l) * (1 - tint); changed = true; }
-  const shade = readPercent('shade');
-  if (shade !== undefined) { s = s * shade; l = l * shade; changed = true; }
-
-  if (!changed) return hex;
-  [r, g, b] = hslToRgb(h, s, l);
-  return rgbToHex(r, g, b);
-}
-
-const PRESET_COLORS: Record<string, string> = {
-  black: '#000000', white: '#FFFFFF', red: '#FF0000', green: '#008000',
-  blue: '#0000FF', yellow: '#FFFF00', cyan: '#00FFFF', magenta: '#FF00FF'
-};
-
 function pptxColor(parent: Element | null, fallback = 'transparent', theme?: SchemeColors): string {
-  if (!parent) return fallback;
-  const srgb = xmlDescendant(parent, 'srgbClr');
-  if (srgb) {
-    const val = xmlAttr(srgb, 'val');
-    if (/^[0-9a-f]{6}$/i.test(val)) return applyColorTransforms(`#${val.toUpperCase()}`, srgb);
+  const color = parent ? xmlDescendant(parent, 'srgbClr') : null;
+  if (color) return applyColorModifiers(xmlAttr(color, 'val'), color);
+  const scheme = parent ? xmlDescendant(parent, 'schemeClr') : null;
+  const schemeName = scheme ? xmlAttr(scheme, 'val') : '';
+  const schemeColors = theme || DEFAULT_SCHEME_COLORS;
+  return scheme ? applyColorModifiers(schemeColors[schemeName] || fallback, scheme) : schemeColors[schemeName] || fallback;
+}
+
+function applyColorModifiers(base: string, source: Element): string {
+  if (!/^#?[0-9a-f]{6}$/i.test(base)) return base;
+  const rgb = base.replace('#', '').match(/../g)!.map(v => parseInt(v, 16));
+  const mods: Record<string, number> = {};
+  Array.from(source.children).forEach(node => { const n = node.localName || node.tagName.split(':').pop() || ''; const v = Number(xmlAttr(node, 'val')); if (n && Number.isFinite(v)) mods[n] = v / 100000; });
+  let vals = rgb;
+  if (mods.shade !== undefined) vals = vals.map(c => c * mods.shade);
+  if (mods.tint !== undefined) vals = vals.map(c => c + (255 - c) * mods.tint);
+  if (mods.lumMod !== undefined || mods.lumOff !== undefined) {
+    const max = Math.max(...vals), min = Math.min(...vals); let l = (max + min) / 510;
+    l = l * (mods.lumMod ?? 1) + (mods.lumOff ?? 0);
+    const factor = l / Math.max(0.0001, (max + min) / 510); vals = vals.map(c => c * factor);
   }
-  const scheme = xmlDescendant(parent, 'schemeClr');
-  if (scheme) {
-    const schemeName = xmlAttr(scheme, 'val');
-    const base = (theme || DEFAULT_SCHEME_COLORS)[schemeName];
-    if (base) return applyColorTransforms(base, scheme);
-  }
-  const sys = xmlDescendant(parent, 'sysClr');
-  if (sys) {
-    const last = xmlAttr(sys, 'lastClr');
-    if (/^[0-9a-f]{6}$/i.test(last)) return `#${last.toUpperCase()}`;
-  }
-  const preset = xmlDescendant(parent, 'prstClr');
-  if (preset) {
-    const name = xmlAttr(preset, 'val').toLowerCase();
-    if (PRESET_COLORS[name]) return PRESET_COLORS[name];
-  }
-  return fallback;
+  return `#${vals.map(c => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
 }
 
 const PPTX_ALIGNMENT: Record<string, 'left' | 'center' | 'right' | 'justify'> = {
@@ -480,8 +372,8 @@ function listStyleSize(lstStyle: Element | null | undefined): number | undefined
   return Number.isFinite(size) && size > 0 ? size : undefined;
 }
 
-function parseMasterTextStyles(xml: string | undefined, parser: DOMParser): { title?: number; body?: number; other?: number } {
-  const result: { title?: number; body?: number; other?: number } = {};
+function parseMasterTextStyles(xml: string | undefined, parser: DOMParser): { title?: number; body?: number; other?: number; titleList?: Element | null; bodyList?: Element | null; otherList?: Element | null } {
+  const result: { title?: number; body?: number; other?: number; titleList?: Element | null; bodyList?: Element | null; otherList?: Element | null } = {};
   if (!xml) return result;
   let doc: Document;
   try {
@@ -492,8 +384,10 @@ function parseMasterTextStyles(xml: string | undefined, parser: DOMParser): { ti
   const txStyles = xmlDescendant(doc.documentElement, 'txStyles');
   if (!txStyles) return result;
   (['titleStyle', 'bodyStyle', 'otherStyle'] as const).forEach(tag => {
-    const size = listStyleSize(xmlDescendant(txStyles, tag));
+    const style = xmlDescendant(txStyles, tag);
+    const size = listStyleSize(style);
     if (size) (result as Record<string, number>)[tag.replace('Style', '')] = size;
+    result[`${tag.replace('Style', '')}List` as 'titleList' | 'bodyList' | 'otherList'] = style;
   });
   return result;
 }
@@ -559,7 +453,7 @@ function parseTextBodyProps(shape: Element, emuToPx: number): {
   return result;
 }
 
-function parsePptxText(shape: Element, fontScale: number, theme?: SchemeColors, inheritedSizeHundredths?: number, themeFonts?: ThemeFonts): {
+function parsePptxText(shape: Element, fontScale: number, theme?: SchemeColors, inheritedSizeHundredths?: number, inheritedListStyles: Array<Element | null | undefined> = [], styleFontRef?: Element | null): {
   text: string;
   fontSize: number;
   color: string;
@@ -568,71 +462,51 @@ function parsePptxText(shape: Element, fontScale: number, theme?: SchemeColors, 
   italic: boolean;
   align: 'left' | 'center' | 'right' | 'justify';
   textLineSpacing?: number;
+  textRuns: NonNullable<SlideObject['textRuns']>;
+  bulletStyle?: string;
+  bulletNumbering?: string;
+  paragraphBullets: NonNullable<SlideObject['paragraphBullets']>;
+  paragraphStyles: NonNullable<SlideObject['paragraphStyles']>;
+  verticalAlign?: 'top' | 'middle' | 'bottom';
 } {
   const textBody = xmlDescendant(shape, 'txBody');
-  if (!textBody) return { text: '', fontSize: Math.round(18 * fontScale), color: '#1e293b', fontFamily: 'Aptos, Calibri, sans-serif', bold: false, italic: false, align: 'left' };
+  if (!textBody) return { text: '', fontSize: Math.round(18 * fontScale), color: '#1e293b', fontFamily: 'Aptos, Calibri, sans-serif', bold: false, italic: false, align: 'left', textRuns: [], paragraphBullets: [], paragraphStyles: [] };
   const paragraphs = Array.from(textBody.getElementsByTagNameNS('*', 'p'));
-
-  // Reads the paragraph's own text in document order. A plain `a:t` join loses
-  // explicit line breaks (`a:br`) and the cached value of slide-number fields.
-  const paragraphText = (paragraph: Element): string => {
-    let out = '';
-    const visit = (node: Element) => {
-      Array.from(node.children).forEach(child => {
-        const name = child.localName || child.tagName.split(':').pop();
-        if (name === 't') out += child.textContent || '';
-        else if (name === 'br') out += '\n';
-        else if (name === 'r' || name === 'fld') visit(child);
-      });
-    };
-    visit(paragraph);
-    return out;
-  };
-
-  // Bullet characters are drawing semantics, not text, so a plain text join
-  // drops them and every bulleted paragraph becomes an unbulleted line.
-  const numberingCounters: number[] = [];
-  const lines = paragraphs.map((paragraph) => {
-    let line = paragraphText(paragraph);
-    const pPr = xmlDirectChild(paragraph, 'pPr');
-    if (pPr) {
-      const level = Math.max(0, Math.min(8, Number(xmlAttr(pPr, 'lvl')) || 0));
-      const hasNone = Boolean(xmlDescendant(pPr, 'buNone'));
-      const buChar = xmlDescendant(pPr, 'buChar');
-      const buAutoNum = xmlDescendant(pPr, 'buAutoNum');
-      const indent = '    '.repeat(level);
-      if (!hasNone && buChar) {
-        const bullet = xmlAttr(buChar, 'char') || '•';
-        line = `${indent}${bullet} ${line}`;
-      } else if (!hasNone && buAutoNum) {
-        numberingCounters[level] = (numberingCounters[level] || 0) + 1;
-        for (let deeper = level + 1; deeper < numberingCounters.length; deeper++) numberingCounters[deeper] = 0;
-        const style = xmlAttr(buAutoNum, 'type') || 'arabicPeriod';
-        const number = numberingCounters[level];
-        const label = /roman/i.test(style)
-          ? number.toString()
-          : /alpha|letter/i.test(style)
-            ? String.fromCharCode(64 + Math.min(26, number))
-            : String(number);
-        const suffix = /ParenR|parenR/i.test(style) ? ')' : '.';
-        line = `${indent}${label}${suffix} ${line}`;
-      }
-    }
-    return line;
-  });
-
+  type TextRun = NonNullable<SlideObject['textRuns']>[number][number];
+  const textRuns: TextRun[][] = paragraphs.map(paragraph => Array.from(paragraph.children).flatMap((node): TextRun[] => {
+    const tag = node.localName || node.tagName.split(':').pop();
+    if (tag === 'br') return [{ text: '', break: true }];
+    if (tag !== 'r' && tag !== 'fld' && tag !== 'endParaRPr') return [];
+    if (tag === 'endParaRPr') return [];
+    const t = xmlDescendant(node, 't');
+    let value = t?.textContent || '';
+    if (tag === 'fld' && (xmlAttr(node, 'type') || '').includes('slidenum')) value = '__SLIDE_INDEX__';
+    const rPr = xmlDescendant(node, 'rPr');
+    const latinRun = rPr ? xmlDescendant(rPr, 'latin') : null;
+    const rSize = Number(xmlAttr(rPr, 'sz'));
+    return [{ text: value, bold: xmlAttr(rPr, 'b') === '1' || xmlAttr(rPr, 'b') === 'true', italic: xmlAttr(rPr, 'i') === '1' || xmlAttr(rPr, 'i') === 'true', color: pptxColor(rPr ? xmlDescendant(rPr, 'solidFill') : null, '', theme), fontFamily: xmlAttr(latinRun, 'typeface') || undefined, fontSize: rSize ? Math.round(rSize / 100 * fontScale) : undefined }];
+  }));
+  const lines = textRuns.map(runs => runs.map(r => r.break ? '\n' : r.text).join(''));
   const firstRun = textBody.getElementsByTagNameNS('*', 'r')[0] || textBody;
   const runProps = xmlDescendant(firstRun, 'rPr') || xmlDescendant(firstRun, 'defRPr');
+  const firstPPr = paragraphs[0] ? xmlDescendant(paragraphs[0], 'pPr') : null;
+  const ownListStyle = xmlDescendant(textBody, 'lstStyle');
+  const firstLevel = Math.max(1, Math.min(9, (Number(xmlAttr(firstPPr, 'lvl')) || 0) + 1));
+  const inheritedLevelStyle = inheritedListStyles.map(style => style ? xmlDescendant(style, `lvl${firstLevel}pPr`) : null).find(Boolean) || null;
+  const defaultRunProps = (firstPPr && xmlDescendant(firstPPr, 'defRPr'))
+    || (ownListStyle && xmlDescendant(xmlDescendant(ownListStyle, `lvl${firstLevel}pPr`) || ownListStyle, 'defRPr'))
+    || (inheritedLevelStyle && xmlDescendant(inheritedLevelStyle, 'defRPr')) || null;
   // A run without its own size takes the size the placeholder inherits from
   // the layout or the master.
   const sizeHundredths = Number(xmlAttr(runProps, 'sz')) || inheritedSizeHundredths || 1800;
-  const color = pptxColor(runProps ? xmlDescendant(runProps, 'solidFill') : null, (theme && (theme.tx1 || theme.dk1)) || '#1e293b', theme);
-  const latin = runProps ? xmlDescendant(runProps, 'latin') : null;
-  const rawTypeface = xmlAttr(latin, 'typeface');
-  let typeface = rawTypeface;
-  if (/^\+mj/i.test(rawTypeface)) typeface = themeFonts?.major || 'Calibri Light';
-  else if (/^\+mn/i.test(rawTypeface)) typeface = themeFonts?.minor || 'Calibri';
-  else if (!rawTypeface) typeface = themeFonts?.minor || 'Aptos';
+  const styleColor = defaultRunProps && xmlDescendant(defaultRunProps, 'solidFill')
+    ? pptxColor(xmlDescendant(defaultRunProps, 'solidFill'), '#1e293b', theme)
+    : styleFontRef && (xmlDescendant(styleFontRef, 'schemeClr') || xmlDescendant(styleFontRef, 'srgbClr')) ? pptxColor(styleFontRef, '#1e293b', theme) : '#1e293b';
+  const color = pptxColor(runProps ? xmlDescendant(runProps, 'solidFill') : null, styleColor, theme);
+  const latin = (runProps && xmlDescendant(runProps, 'latin')) || (defaultRunProps && xmlDescendant(defaultRunProps, 'latin'));
+  const fontRefKind = xmlAttr(styleFontRef || null, 'idx').toLowerCase();
+  const rawTypeface = xmlAttr(latin, 'typeface') || (fontRefKind === 'major' ? '+mj-lt' : fontRefKind === 'minor' ? '+mn-lt' : 'Aptos');
+  const typeface = rawTypeface.startsWith('+mj') ? (theme?.__majorFont || 'Aptos Display') : rawTypeface.startsWith('+mn') ? (theme?.__minorFont || 'Aptos') : rawTypeface;
 
   // Paragraph alignment: a text body with one alignment uses it; mixed bodies use the
   // most common one so the dominant block still reads correctly.
@@ -672,9 +546,53 @@ function parsePptxText(shape: Element, fontScale: number, theme?: SchemeColors, 
       }
     }
   }
+  const bullet = firstPPr ? xmlDescendant(firstPPr, 'buChar') : null;
+  const numbering = firstPPr ? xmlDescendant(firstPPr, 'buAutoNum') : null;
+  const paragraphStyles = paragraphs.map(paragraph => {
+    const pPr = xmlDescendant(paragraph, 'pPr');
+    const level = Math.max(1, Math.min(9, (Number(xmlAttr(pPr, 'lvl')) || 0) + 1));
+    const levels = [ownListStyle, ...inheritedListStyles].filter(Boolean).map(style => xmlDescendant(style!, `lvl${level}pPr`));
+    const candidates = [pPr, ...levels].filter(Boolean) as Element[];
+    const firstValue = (name: string) => candidates.map(candidate => xmlAttr(candidate, name)).find(value => value !== '') || '';
+    // EMU -> points -> canvas pixels, on the same scale as the slide's fonts.
+    const emuToCanvas = (value: string) => Number.isFinite(Number(value)) ? Math.round(Number(value) / 12700 * fontScale * 100) / 100 : undefined;
+    const marL = firstValue('marL');
+    const indent = firstValue('indent');
+    return {
+      align: PPTX_ALIGNMENT[firstValue('algn')],
+      marginLeft: marL ? emuToCanvas(marL) : undefined,
+      indent: indent ? emuToCanvas(indent) : undefined
+    };
+  });
+  const paragraphBullets = paragraphs.map((paragraph, paragraphIndex) => {
+    const pPr = xmlDescendant(paragraph, 'pPr');
+    const level = Math.max(1, Math.min(9, (Number(xmlAttr(pPr, 'lvl')) || 0) + 1));
+    const levelTag = `lvl${level}pPr`;
+    const levels = [ownListStyle, ...inheritedListStyles].filter(Boolean).map(style => xmlDescendant(style!, levelTag));
+    const findInLevels = (tag: string) => levels.map(levelStyle => levelStyle ? xmlDescendant(levelStyle, tag) : null).find(Boolean) || null;
+    const explicitNone = !!(pPr && xmlDescendant(pPr, 'buNone')) || !!findInLevels('buNone');
+    const char = (pPr && xmlDescendant(pPr, 'buChar')) || findInLevels('buChar');
+    const auto = (pPr && xmlDescendant(pPr, 'buAutoNum')) || findInLevels('buAutoNum');
+    const buFont = (pPr && xmlDescendant(pPr, 'buFont')) || findInLevels('buFont');
+    const buClr = (pPr && xmlDescendant(pPr, 'buClr')) || findInLevels('buClr');
+    const color = buClr ? pptxColor(buClr, '', theme) : undefined;
+    // PowerPoint preserves list properties on empty paragraphs but does not draw
+    // a marker or consume an auto-numbering value for them.
+    const hasText = textRuns[paragraphIndex]?.some(run => !run.break && run.text.trim()) || false;
+    if (!hasText || explicitNone) return {};
+    if (!char && !auto) return {};
+    const rawChar = char ? xmlAttr(char, 'char') || '•' : undefined;
+    const fontFamily = buFont ? xmlAttr(buFont, 'typeface') : undefined;
+    // Wingdings uses legacy font slots for pictographs. Preserve the common
+    // right-pointing bullet as a real Unicode glyph so it renders on systems
+    // that do not have Wingdings installed.
+    const mappedChar = rawChar === 'Ø' && /wingdings/i.test(fontFamily || '') ? '➢' : rawChar;
+    return { char: mappedChar, numbering: auto ? xmlAttr(auto, 'type') || 'arabicPeriod' : undefined, color, fontFamily: mappedChar === rawChar ? fontFamily : undefined };
+  });
 
   return {
-    text: lines.join('\n').replace(/\u000b/g, '\n'),
+    text: lines.map((line, i) => `${line}${i < lines.length - 1 ? '\n' : ''}`).join('').replace(/\u000b/g, '\n'),
+    textRuns,
     // Points -> canvas pixels. The canvas is 960px wide, so a 13.333in (16:9) slide is
     // 72px/inch and 1pt == 1px, while a 10in (4:3) slide is 96px/inch. The previous
     // hardcoded 96/72 factor made every 16:9 deck render its text a third too large,
@@ -685,23 +603,24 @@ function parsePptxText(shape: Element, fontScale: number, theme?: SchemeColors, 
     // that is not installed on the host, and a bare unknown family falls back
     // to the browser's serif default, visibly changing slide alignment.
     fontFamily: `${typeface}, Arial, sans-serif`,
-    bold: xmlAttr(runProps, 'b') === '1' || xmlAttr(runProps, 'b') === 'true',
-    italic: xmlAttr(runProps, 'i') === '1' || xmlAttr(runProps, 'i') === 'true',
+    bold: (xmlAttr(runProps, 'b') || xmlAttr(defaultRunProps, 'b')) === '1' || (xmlAttr(runProps, 'b') || xmlAttr(defaultRunProps, 'b')) === 'true',
+    italic: (xmlAttr(runProps, 'i') || xmlAttr(defaultRunProps, 'i')) === '1' || (xmlAttr(runProps, 'i') || xmlAttr(defaultRunProps, 'i')) === 'true',
     align,
-    textLineSpacing
+    textLineSpacing,
+    bulletStyle: bullet ? xmlAttr(bullet, 'char') || '•' : undefined,
+    bulletNumbering: numbering ? xmlAttr(numbering, 'type') || 'arabicPeriod' : undefined,
+    paragraphBullets,
+    paragraphStyles,
+    verticalAlign: ({ t: 'top', ctr: 'middle', b: 'bottom' } as Record<string, 'top' | 'middle' | 'bottom'>)[xmlAttr(xmlDescendant(shape, 'bodyPr'), 'anchor')] || 'top'
   };
 }
-
-type EmuBounds = { x: number; y: number; cx: number; cy: number };
-type BoundsTransform = (bounds: EmuBounds) => EmuBounds;
 
 function parsePptxGeometry(
   shape: Element,
   sourceW: number,
   sourceH: number,
   canvasH: number,
-  inheritedXfrm?: { x: number; y: number; cx: number; cy: number } | null,
-  transform?: BoundsTransform
+  inheritedXfrm?: { x: number; y: number; cx: number; cy: number } | null
 ) {
   const xfrm = xmlDescendant(shape, 'xfrm');
   const off = xfrm ? xmlDescendant(xfrm, 'off') : null;
@@ -710,7 +629,7 @@ function parsePptxGeometry(
   const sy = canvasH / sourceH;
   // A placeholder without its own transform uses the layout's (and the
   // master's) position.
-  let source: EmuBounds | null | undefined = off && ext
+  const source = off && ext
     ? {
       x: Number(xmlAttr(off, 'x')) || 0,
       y: Number(xmlAttr(off, 'y')) || 0,
@@ -718,247 +637,12 @@ function parsePptxGeometry(
       cy: Number(xmlAttr(ext, 'cy')) || 0
     }
     : inheritedXfrm;
-  if (source && transform) source = transform(source);
   const x = source ? source.x : 0;
   const y = source ? source.y : 0;
   const cx = source && source.cx ? source.cx : sourceW * 0.25;
   const cy = source && source.cy ? source.cy : sourceH * 0.25;
   const rotation = Number(xmlAttr(xfrm, 'rot')) / 60000 || 0;
   return { x: x * sx, y: y * sy, width: cx * sx, height: cy * sy, rotation };
-}
-
-type FlatShape = { kind: string; element: Element; transform?: BoundsTransform };
-
-/**
- * Maps a group shape's child coordinate space onto the slide.
- *
- * `<p:grpSp>` stores the group's own box (`off`/`ext`) and the coordinate system
- * its children were authored in (`chOff`/`chExt`). Without this mapping every
- * shape inside a group was drawn at the group's raw child coordinates, which put
- * grouped diagrams and icons nowhere near the position PowerPoint shows them.
- */
-function parseGroupTransform(group: Element): BoundsTransform | undefined {
-  const grpSpPr = xmlDescendant(group, 'grpSpPr');
-  const xfrm = grpSpPr ? xmlDescendant(grpSpPr, 'xfrm') : null;
-  if (!xfrm) return undefined;
-  const off = xmlDescendant(xfrm, 'off');
-  const ext = xmlDescendant(xfrm, 'ext');
-  const chOff = xmlDescendant(xfrm, 'chOff');
-  const chExt = xmlDescendant(xfrm, 'chExt');
-  if (!off || !ext || !chOff || !chExt) return undefined;
-  const ox = Number(xmlAttr(off, 'x')) || 0;
-  const oy = Number(xmlAttr(off, 'y')) || 0;
-  const ex = Number(xmlAttr(ext, 'cx')) || 0;
-  const ey = Number(xmlAttr(ext, 'cy')) || 0;
-  const cx = Number(xmlAttr(chOff, 'x')) || 0;
-  const cy = Number(xmlAttr(chOff, 'y')) || 0;
-  const cw = Number(xmlAttr(chExt, 'cx')) || 0;
-  const ch = Number(xmlAttr(chExt, 'cy')) || 0;
-  if (cw <= 0 || ch <= 0) return undefined;
-  return (bounds) => ({
-    x: ox + (bounds.x - cx) * (ex / cw),
-    y: oy + (bounds.y - cy) * (ey / ch),
-    cx: bounds.cx * (ex / cw),
-    cy: bounds.cy * (ey / ch)
-  });
-}
-
-/** Flattens a shape tree, composing group transforms, for slide/layout/master content. */
-function collectShapes(parent: Element, transform?: BoundsTransform): FlatShape[] {
-  const shapes: FlatShape[] = [];
-  Array.from(parent.children).forEach(child => {
-    const kind = child.localName || child.tagName.split(':').pop() || '';
-    if (kind === 'grpSp') {
-      const inner = parseGroupTransform(child);
-      const composed = inner && transform
-        ? (bounds: EmuBounds) => transform(inner(bounds))
-        : inner || transform;
-      shapes.push(...collectShapes(child, composed));
-    } else if (kind === 'sp' || kind === 'pic' || kind === 'graphicFrame' || kind === 'cxnSp') {
-      shapes.push({ kind, element: child, transform });
-    }
-  });
-  return shapes;
-}
-
-/**
- * The effective background colour of a slide, layout or master.
- *
- * PowerPoint resolves `<p:bg>` slide -> layout -> master. Only an explicit slide
- * background used to be read, so every imported deck whose design lived on the
- * layout/master got a plain white canvas instead of the authored background.
- */
-function parseBackgroundColor(root: Element | null, theme: SchemeColors): string | undefined {
-  if (!root) return undefined;
-  const cSld = xmlDescendant(root, 'cSld');
-  const bg = cSld ? xmlDescendant(cSld, 'bg') : null;
-  if (!bg) return undefined;
-
-  const bgPr = xmlDescendant(bg, 'bgPr');
-  if (bgPr) {
-    const solid = xmlDescendant(bgPr, 'solidFill');
-    if (solid) {
-      const color = pptxColor(solid, '', theme);
-      if (color && color !== 'transparent') return color;
-    }
-    // A gradient background is flattened to its first stop: the canvas model
-    // holds a single colour, and a white canvas is a worse approximation than
-    // the dominant stop's colour.
-    const gradient = xmlDescendant(bgPr, 'gradFill');
-    if (gradient) {
-      const color = pptxColor(gradient, '', theme);
-      if (color && color !== 'transparent') return color;
-    }
-  }
-
-  // `<p:bgRef idx="1001">` points into the theme's fill/background style lists;
-  // the scheme colour child is the practical colour to use.
-  const bgRef = xmlDescendant(bg, 'bgRef');
-  if (bgRef) {
-    const color = pptxColor(bgRef, '', theme);
-    if (color && color !== 'transparent') return color;
-  }
-  return undefined;
-}
-
-interface ShapeRenderContext {
-  slideIndex: number;
-  objects: SlideObject[];
-  sourceW: number;
-  sourceH: number;
-  canvasH: number;
-  emuToPx: number;
-  fontScale: number;
-  theme: SchemeColors;
-  themeFonts: ThemeFonts;
-  zip: JSZip;
-  rels: Map<string, string>;
-}
-
-/**
- * Turns one DrawingML shape into the canvas object model. It is shared by slide
- * content (including grouped shapes) and by non-placeholder decoration shapes
- * carried by the slide layout and master, so lines, pictures and tables all
- * survive import no matter which part they live in.
- */
-async function appendShapeObject(
-  ctx: ShapeRenderContext,
-  kind: string,
-  element: Element,
-  options: {
-    transform?: BoundsTransform;
-    inheritedXfrm?: { x: number; y: number; cx: number; cy: number } | null;
-    inheritedSize?: number;
-    skipPlaceholders?: boolean;
-    rels?: Map<string, string>;
-  } = {}
-): Promise<void> {
-  const rels = options.rels || ctx.rels;
-  const nextId = () => `obj_import_${ctx.slideIndex}_${ctx.objects.length}`;
-
-  if (kind === 'sp') {
-    if (options.skipPlaceholders && xmlDescendant(element, 'ph')) return;
-    const text = parsePptxText(element, ctx.fontScale, ctx.theme, options.inheritedSize, ctx.themeFonts);
-    const bodyProps = parseTextBodyProps(element, ctx.emuToPx);
-    // Only inspect the shape properties. Searching the whole `<p:sp>` subtree
-    // also finds text-run fills and makes ordinary text boxes look like large
-    // coloured rectangles in the editor.
-    const spPr = xmlDescendant(element, 'spPr');
-    const solidFill = spPr ? xmlDescendant(spPr, 'solidFill') : null;
-    const line = spPr ? xmlDescendant(spPr, 'ln') : null;
-    const lineFill = line ? xmlDescendant(line, 'solidFill') : null;
-    const hasText = Boolean(text.text && text.text.trim());
-    if (options.skipPlaceholders && !hasText && !solidFill && !lineFill) return;
-    const bounds = parsePptxGeometry(element, ctx.sourceW, ctx.sourceH, ctx.canvasH, options.inheritedXfrm, options.transform);
-    const isTextBox = !solidFill && !lineFill;
-    ctx.objects.push({
-      id: nextId(),
-      type: isTextBox ? 'textbox' : 'shape',
-      shapeType: isTextBox ? undefined : parseShapeType(element),
-      ...bounds,
-      zIndex: ctx.objects.length + 1,
-      fill: solidFill ? pptxColor(solidFill, '#ffffff', ctx.theme) : 'transparent',
-      stroke: lineFill ? pptxColor(lineFill, '#000000', ctx.theme) : 'transparent',
-      strokeWidth: lineFill ? Math.max(0.5, (Number(xmlAttr(line, 'w')) || 12700) / 12700) : 0,
-      opacity: 1,
-      text: text.text,
-      fontSize: text.fontSize,
-      fontFamily: text.fontFamily,
-      fontColor: text.color,
-      fontWeight: text.bold ? '700' : '400',
-      fontStyle: text.italic ? 'italic' : 'normal',
-      textAlign: text.align,
-      textLineSpacing: text.textLineSpacing,
-      ...bodyProps
-    });
-    return;
-  }
-
-  if (kind === 'pic') {
-    const bounds = parsePptxGeometry(element, ctx.sourceW, ctx.sourceH, ctx.canvasH, undefined, options.transform);
-    const blip = xmlDescendant(element, 'blip');
-    const target = blip ? rels.get(xmlAttr(blip, 'embed')) : undefined;
-    const src = target ? await zipImageAsDataUri(ctx.zip, target) : undefined;
-    if (src) {
-      ctx.objects.push({ id: nextId(), type: 'image', ...bounds, zIndex: ctx.objects.length + 1, fill: 'transparent', stroke: 'transparent', strokeWidth: 0, opacity: 1, src });
-    }
-    return;
-  }
-
-  if (kind === 'graphicFrame') {
-    const bounds = parsePptxGeometry(element, ctx.sourceW, ctx.sourceH, ctx.canvasH, undefined, options.transform);
-    const table = xmlDescendant(element, 'tbl');
-    if (table) {
-      const rows = Array.from(table.getElementsByTagNameNS('*', 'tr')).map(row =>
-        Array.from(row.getElementsByTagNameNS('*', 'tc')).map(cell =>
-          Array.from(cell.getElementsByTagNameNS('*', 't')).map(t => t.textContent || '').join('')
-        )
-      );
-      ctx.objects.push({ id: nextId(), type: 'table', ...bounds, zIndex: ctx.objects.length + 1, fill: '#ffffff', stroke: '#cbd5e1', strokeWidth: 1, opacity: 1, tableData: rows });
-    } else {
-      const text = parsePptxText(element, ctx.fontScale, ctx.theme, undefined, ctx.themeFonts);
-      if (text.text) ctx.objects.push({ id: nextId(), type: 'textbox', ...bounds, zIndex: ctx.objects.length + 1, fill: 'transparent', stroke: 'transparent', strokeWidth: 0, opacity: 1, text: text.text, fontSize: text.fontSize, fontFamily: text.fontFamily, fontColor: text.color, fontWeight: '400', textAlign: text.align, textLineSpacing: text.textLineSpacing, ...parseTextBodyProps(element, ctx.emuToPx) });
-    }
-    return;
-  }
-
-  if (kind === 'cxnSp') {
-    // A connector (`<p:cxnSp>`) is a line between two points. The canvas model
-    // has no polyline, so the bounding box is drawn as a thin rotated rectangle
-    // along the diagonal. Ignoring connectors dropped every divider and arrow in
-    // imported diagrams.
-    const spPr = xmlDescendant(element, 'spPr');
-    const line = spPr ? xmlDescendant(spPr, 'ln') : null;
-    const lineFill = line ? xmlDescendant(line, 'solidFill') : null;
-    const bounds = parsePptxGeometry(element, ctx.sourceW, ctx.sourceH, ctx.canvasH, undefined, options.transform);
-    if (bounds.width < 0.5 && bounds.height < 0.5) return;
-    const stroke = lineFill ? pptxColor(lineFill, ctx.theme.tx1 || '#000000', ctx.theme) : (ctx.theme.tx1 || '#000000');
-    const thickness = Math.max(2, Math.round(((Number(xmlAttr(line, 'w')) || 12700) / 12700) * ctx.fontScale));
-    const xfrm = xmlDescendant(element, 'xfrm');
-    const flipH = /^(1|true)$/i.test(xmlAttr(xfrm, 'flipH'));
-    const flipV = /^(1|true)$/i.test(xmlAttr(xfrm, 'flipV'));
-    let angle = (Math.atan2(bounds.height, bounds.width) * 180) / Math.PI;
-    if (flipV) angle = -angle;
-    if (flipH) angle = 180 - angle;
-    const length = Math.hypot(bounds.width, bounds.height);
-    const centerX = bounds.x + bounds.width / 2;
-    const centerY = bounds.y + bounds.height / 2;
-    ctx.objects.push({
-      id: nextId(),
-      type: 'shape',
-      shapeType: 'rectangle',
-      x: centerX - length / 2,
-      y: centerY - thickness / 2,
-      width: length,
-      height: thickness,
-      rotation: angle,
-      zIndex: ctx.objects.length + 1,
-      fill: stroke,
-      stroke: 'transparent',
-      strokeWidth: 0,
-      opacity: 1
-    });
-  }
 }
 
 function parseShapeType(shape: Element): SlideObject['shapeType'] {
@@ -969,6 +653,47 @@ function parseShapeType(shape: Element): SlideObject['shapeType'] {
     star5: 'star', rightArrow: 'right-arrow', diamond: 'diamond', wedgeRoundRectCallout: 'speech-bubble'
   };
   return map[preset] || 'rectangle';
+}
+
+/** Flatten DrawingML groups while applying each grpSp transform to child EMU bounds. */
+function flattenGroupShapes(spTree: Element | null): Element[] {
+  if (!spTree) return [];
+  const output: Element[] = [];
+  const visit = (parent: Element, map = { x: 0, y: 0, sx: 1, sy: 1 }) => {
+    Array.from(parent.children).forEach(node => {
+      const kind = node.localName || node.tagName.split(':').pop();
+      if (kind !== 'grpSp') { if (['sp', 'cxnSp', 'pic', 'graphicFrame'].includes(kind || '')) output.push(node); return; }
+      const xfrm = xmlDescendant(node, 'xfrm');
+      const off = xfrm ? xmlDescendant(xfrm, 'off') : null;
+      const ext = xfrm ? xmlDescendant(xfrm, 'ext') : null;
+      const chOff = xfrm ? xmlDescendant(xfrm, 'chOff') : null;
+      const chExt = xfrm ? xmlDescendant(xfrm, 'chExt') : null;
+      if (off && ext && chOff && chExt) {
+        const ox = Number(xmlAttr(off, 'x')) || 0, oy = Number(xmlAttr(off, 'y')) || 0;
+        const ex = Number(xmlAttr(ext, 'cx')) || 1, ey = Number(xmlAttr(ext, 'cy')) || 1;
+        const cx = Number(xmlAttr(chOff, 'x')) || 0, cy = Number(xmlAttr(chOff, 'y')) || 0;
+        const ccx = Number(xmlAttr(chExt, 'cx')) || 1, ccy = Number(xmlAttr(chExt, 'cy')) || 1;
+        // DrawingML maps the child coordinate rectangle [chOff, chOff+chExt]
+        // into the group's destination rectangle [off, off+ext]. Fold that affine
+        // transform into the parent map, including the scaled child-origin shift.
+        const childScaleX = ex / ccx, childScaleY = ey / ccy;
+        const next = { x: map.x + (ox - cx * childScaleX) * map.sx, y: map.y + (oy - cy * childScaleY) * map.sy, sx: map.sx * childScaleX, sy: map.sy * childScaleY };
+        // Group members are direct children; recurse while carrying the accumulated transform.
+        Array.from(node.children).forEach(child => {
+          const childKind = child.localName || child.tagName.split(':').pop();
+          if (childKind === 'nvGrpSpPr' || childKind === 'grpSpPr') return;
+          if (childKind === 'grpSp') { visit(child, next); return; }
+          if (['sp', 'cxnSp', 'pic', 'graphicFrame'].includes(childKind || '')) {
+            const xf = xmlDescendant(child, 'xfrm'); const o = xf ? xmlDescendant(xf, 'off') : null; const e = xf ? xmlDescendant(xf, 'ext') : null;
+            if (o && e) { const x = Number(xmlAttr(o, 'x')) || 0, y = Number(xmlAttr(o, 'y')) || 0, w = Number(xmlAttr(e, 'cx')) || 0, h = Number(xmlAttr(e, 'cy')) || 0; o.setAttribute('x', String(Math.round(next.x + x * next.sx))); o.setAttribute('y', String(Math.round(next.y + y * next.sy))); e.setAttribute('cx', String(Math.round(w * next.sx))); e.setAttribute('cy', String(Math.round(h * next.sy))); }
+            output.push(child);
+          }
+        });
+      } else visit(node, map);
+    });
+  };
+  visit(spTree);
+  return output;
 }
 
 async function zipImageAsDataUri(zip: JSZip, path: string): Promise<string | undefined> {
@@ -1009,8 +734,8 @@ export async function importPresentationFile(file: File): Promise<{ slides: Slid
   // The document's own theme decides the scheme colours (accent1, tx1, ...). Resolving
   // the real theme keeps imported slides coloured the way their author designed them.
   const themeXml = await zip.files['ppt/theme/theme1.xml']?.async('text');
-  const theme = parseThemeColors(themeXml);
-  const themeFonts = parseThemeFonts(themeXml);
+  const packageTheme = parseThemeColors(themeXml);
+  let theme = packageTheme;
 
   const relMap = presentationRels ? parseRelationships(presentationRels, 'ppt/presentation.xml') : new Map<string, string>();
   const orderedSlides: string[] = [];
@@ -1025,40 +750,59 @@ export async function importPresentationFile(file: File): Promise<{ slides: Slid
 
   const parsedSlides: Slide[] = [];
   for (let slideIndex = 0; slideIndex < orderedSlides.length; slideIndex++) {
+    theme = packageTheme;
     const slidePath = orderedSlides[slideIndex];
     const slideXml = await zip.files[slidePath]?.async('text');
     if (!slideXml) continue;
     const slideDoc = parser.parseFromString(slideXml, 'application/xml');
-    // Preserve an explicit slide background, and fall back to the layout's and
-    // then the master's background. Without that fallback every imported deck
-    // whose design lived on the layout/master got a plain white canvas, which
-    // made dark title, section, and closing slides lose their design.
+    // Preserve an explicit slide background.  Without this, every imported
+    // slide was reconstructed with a white canvas, which made dark title,
+    // section, and closing slides lose their design and rendered text become
+    // effectively invisible after a round trip.
+    const slideBgPr = xmlDescendant(slideDoc.documentElement, 'bgPr');
     const slideRelsPath = slidePath.replace(/\/([^/]+)$/, '/_rels/$1.rels');
     const slideRelsXml = await zip.files[slideRelsPath]?.async('text');
     const slideRels = slideRelsXml ? parseRelationships(slideRelsXml, slidePath) : new Map<string, string>();
+    let importedBackground = slideBgPr ? pptxColor(xmlDescendant(slideBgPr, 'solidFill'), '#ffffff', theme) : '#ffffff';
+    let backgroundImageSrc: string | undefined;
+    if (slideBgPr) {
+      const blip = xmlDescendant(slideBgPr, 'blip');
+      const bgTarget = blip ? slideRels.get(xmlAttr(blip, 'embed')) : undefined;
+      if (bgTarget) backgroundImageSrc = await zipImageAsDataUri(zip, bgTarget);
+      const grad = xmlDescendant(slideBgPr, 'gradFill');
+      if (grad) {
+        const stops = Array.from(grad.getElementsByTagNameNS('*', 'gs')).map(gs => pptxColor(gs, '#ffffff', theme));
+        if (stops.length) importedBackground = `linear-gradient(90deg, ${stops.join(', ')})`;
+      }
+    }
 
     // Resolve the slide layout, and through it the slide master. Placeholders
-    // inherit their position and default text size from there, and non-placeholder
-    // decoration shapes on the layout/master belong to the slide's design too.
-    // The relationship targets are already resolved to full paths inside the package.
+    // inherit their position and default text size from there. The relationship
+    // targets are already resolved to full paths inside the package.
     const layoutPath = Array.from(slideRels.entries()).find(([, target]) => target.includes('slideLayout'))?.[1];
+    let inheritedBackground = '';
     let layoutPlaceholders = new Map<string, PlaceholderInfo>();
     let masterPlaceholders = new Map<string, PlaceholderInfo>();
-    let masterTextStyles: { title?: number; body?: number; other?: number } = {};
-    let layoutDoc: Document | null = null;
+    let masterTextStyles: { title?: number; body?: number; other?: number; titleList?: Element | null; bodyList?: Element | null; otherList?: Element | null } = {};
+    let layoutSpTree: Element | null = null;
+    let masterSpTree: Element | null = null;
+    let layoutShowsMasterShapes = true;
     let layoutRels = new Map<string, string>();
-    let layoutDecorations: FlatShape[] = [];
-    let masterDoc: Document | null = null;
     let masterRels = new Map<string, string>();
-    let masterDecorations: FlatShape[] = [];
+    let showMasterShapes = xmlAttr(slideDoc.documentElement, 'showMasterSp') !== '0';
     if (layoutPath) {
       const layoutXml = await zip.files[layoutPath]?.async('text');
-      layoutPlaceholders = parsePlaceholders(layoutXml, parser);
       if (layoutXml) {
-        layoutDoc = parser.parseFromString(layoutXml, 'application/xml');
-        const layoutSpTree = xmlDescendant(layoutDoc.documentElement, 'spTree');
-        if (layoutSpTree) layoutDecorations = collectShapes(layoutSpTree);
+        const layoutDoc = parser.parseFromString(layoutXml, 'application/xml');
+        layoutSpTree = xmlDescendant(layoutDoc.documentElement, 'spTree');
+        layoutShowsMasterShapes = xmlAttr(layoutDoc.documentElement, 'showMasterSp') !== '0';
+        const bg = xmlDescendant(layoutDoc.documentElement, 'bg');
+        const bgPr = bg ? xmlDescendant(bg, 'bgPr') : null;
+        const bgRef = bg ? xmlDescendant(bg, 'bgRef') : null;
+        if (bgPr) inheritedBackground = pptxColor(xmlDescendant(bgPr, 'solidFill') || bgPr, '#ffffff', theme);
+        else if (bgRef) inheritedBackground = pptxColor(bgRef, '#ffffff', theme);
       }
+      layoutPlaceholders = parsePlaceholders(layoutXml, parser);
 
       const layoutRelsPath = layoutPath.replace(/\/([^/]+)$/, '/_rels/$1.rels');
       const layoutRelsXml = await zip.files[layoutRelsPath]?.async('text');
@@ -1066,72 +810,183 @@ export async function importPresentationFile(file: File): Promise<{ slides: Slid
       const masterPath = Array.from(layoutRels.entries()).find(([, target]) => target.includes('slideMaster'))?.[1];
       if (masterPath) {
         const masterXml = await zip.files[masterPath]?.async('text');
+        if (masterXml) {
+          const masterDoc = parser.parseFromString(masterXml, 'application/xml');
+          masterSpTree = xmlDescendant(masterDoc.documentElement, 'spTree');
+          showMasterShapes = showMasterShapes && layoutShowsMasterShapes;
+          const masterRelsPath = masterPath.replace(/\/([^/]+)$/, '/_rels/$1.rels');
+          const masterRelsXml = await zip.files[masterRelsPath]?.async('text');
+          masterRels = masterRelsXml ? parseRelationships(masterRelsXml, masterPath) : new Map<string, string>();
+          const masterThemePath = Array.from(masterRels.values()).find(target => /(?:^|\/)theme[^/]*\.xml$/i.test(target));
+          if (masterThemePath && zip.files[masterThemePath]) theme = parseThemeColors(await zip.files[masterThemePath].async('text'));
+        }
+        if (!inheritedBackground && masterXml) {
+          const masterDoc = parser.parseFromString(masterXml, 'application/xml');
+          const bg = xmlDescendant(masterDoc.documentElement, 'bg');
+          const bgPr = bg ? xmlDescendant(bg, 'bgPr') : null;
+          const bgRef = bg ? xmlDescendant(bg, 'bgRef') : null;
+          if (bgPr) inheritedBackground = pptxColor(xmlDescendant(bgPr, 'solidFill') || bgPr, '#ffffff', theme);
+          else if (bgRef) inheritedBackground = pptxColor(bgRef, '#ffffff', theme);
+        }
         masterPlaceholders = parsePlaceholders(masterXml, parser);
         masterTextStyles = parseMasterTextStyles(masterXml, parser);
-        if (masterXml) {
-          masterDoc = parser.parseFromString(masterXml, 'application/xml');
-          const masterSpTree = xmlDescendant(masterDoc.documentElement, 'spTree');
-          if (masterSpTree) masterDecorations = collectShapes(masterSpTree);
-        }
-        const masterRelsPath = masterPath.replace(/\/([^/]+)$/, '/_rels/$1.rels');
-        const masterRelsXml = await zip.files[masterRelsPath]?.async('text');
-        masterRels = masterRelsXml ? parseRelationships(masterRelsXml, masterPath) : new Map<string, string>();
       }
     }
-
-    const importedBackground = parseBackgroundColor(slideDoc.documentElement, theme)
-      || parseBackgroundColor(layoutDoc?.documentElement || null, theme)
-      || parseBackgroundColor(masterDoc?.documentElement || null, theme)
-      || '#ffffff';
+    if (!slideBgPr && inheritedBackground) importedBackground = inheritedBackground;
 
     const objects: SlideObject[] = [];
     const spTree = xmlDescendant(slideDoc.documentElement, 'spTree');
-    const ctx: ShapeRenderContext = {
-      slideIndex, objects, sourceW, sourceH, canvasH, emuToPx, fontScale, theme, themeFonts, zip, rels: slideRels
-    };
+    // PowerPoint paints the master first, then layout, then slide content. Most
+    // layouts contain only placeholders; ordinary shapes and pictures on either
+    // inherited part are still artwork and must be imported onto the canvas.
+    const children = [
+      ...(showMasterShapes ? flattenGroupShapes(masterSpTree).map(element => ({ element, rels: masterRels, inherited: true })) : []),
+      ...flattenGroupShapes(layoutSpTree).map(element => ({ element, rels: layoutRels, inherited: true })),
+      ...flattenGroupShapes(spTree).map(element => ({ element, rels: slideRels, inherited: false }))
+    ];
 
-    // The master's decoration is the bottom layer, then the layout's; slide
-    // content is drawn above both, as PowerPoint does.
-    for (const decoration of masterDecorations) {
-      await appendShapeObject(ctx, decoration.kind, decoration.element, {
-        transform: decoration.transform,
-        skipPlaceholders: true,
-        rels: masterRels
-      });
-    }
-    for (const decoration of layoutDecorations) {
-      await appendShapeObject(ctx, decoration.kind, decoration.element, {
-        transform: decoration.transform,
-        skipPlaceholders: true,
-        rels: layoutRels
-      });
-    }
+    for (const sourceChild of children) {
+      const child = sourceChild.element;
+      const shapeRels = sourceChild.rels;
+      if (sourceChild.inherited && xmlDescendant(child, 'ph')) continue;
+      const kind = child.localName || child.tagName.split(':').pop();
+      if (kind === 'cxnSp') {
+        // A connector is a line between two corners of its box; the canvas draws
+        // it as a thin rectangle rotated onto that diagonal, which keeps flips.
+        const bounds = parsePptxGeometry(child, sourceW, sourceH, canvasH);
+        if (bounds.width < 0.5 && bounds.height < 0.5) continue;
+        const spPr = xmlDescendant(child, 'spPr');
+        const line = spPr ? xmlDescendant(spPr, 'ln') : null;
+        const lineFill = line ? xmlDescendant(line, 'solidFill') : null;
+        const stroke = lineFill ? pptxColor(lineFill, '#000000', theme) : '#000000';
+        const thickness = Math.max(2, Math.round((Number(xmlAttr(line, 'w')) || 12700) / 12700 * fontScale));
+        const xfrm = xmlDescendant(child, 'xfrm');
+        let angle = Math.atan2(bounds.height, bounds.width) * 180 / Math.PI;
+        if (xmlAttr(xfrm, 'flipV') === '1') angle = -angle;
+        if (xmlAttr(xfrm, 'flipH') === '1') angle = 180 - angle;
+        const length = Math.hypot(bounds.width, bounds.height);
+        objects.push({ id: `obj_import_${slideIndex}_${objects.length}`, type: 'shape', shapeType: 'rectangle', x: bounds.x + (bounds.width - length) / 2, y: bounds.y + (bounds.height - thickness) / 2, width: length, height: thickness, rotation: angle + bounds.rotation, zIndex: objects.length + 1, fill: stroke, stroke: 'transparent', strokeWidth: 0, opacity: 1 });
+        continue;
+      }
+      if (kind === 'sp') {
+        // Placeholder inheritance: the shape's own transform wins, then the
+        // layout's, then the master's.
+        const ph = xmlDescendant(child, 'ph');
+        const phKey = ph ? placeholderKey(ph) : null;
+        const layoutPh = phKey ? resolvePlaceholder(layoutPlaceholders, phKey) : undefined;
+        const masterPh = phKey ? resolvePlaceholder(masterPlaceholders, phKey) : undefined;
+        const inheritedXfrm = (layoutPh?.xfrm || masterPh?.xfrm) || null;
+        const phType = ph ? (xmlAttr(ph, 'type') || 'body') : '';
+        const styleKind = phType === 'title' || phType === 'ctrTitle' ? 'title'
+          : (phType === 'body' || phType === 'subTitle' || phType === 'obj' ? 'body' : 'other');
+        const ownLstStyle = (() => {
+          const txBody = xmlDescendant(child, 'txBody');
+          return txBody ? xmlDescendant(txBody, 'lstStyle') : null;
+        })();
+        const inheritedSize = listStyleSize(ownLstStyle)
+          ?? listStyleSize(layoutPh?.lstStyle)
+          ?? masterTextStyles[styleKind as 'title' | 'body' | 'other'];
 
-    const slideShapes = spTree ? collectShapes(spTree) : [];
-    for (const shape of slideShapes) {
-      // Placeholder inheritance: the shape's own transform wins, then the
-      // layout's, then the master's.
-      const ph = xmlDescendant(shape.element, 'ph');
-      const phKey = ph ? placeholderKey(ph) : null;
-      const layoutPh = phKey ? resolvePlaceholder(layoutPlaceholders, phKey) : undefined;
-      const masterPh = phKey ? resolvePlaceholder(masterPlaceholders, phKey) : undefined;
-      const inheritedXfrm = ph ? (layoutPh?.xfrm || masterPh?.xfrm) || null : null;
-      const phType = ph ? (xmlAttr(ph, 'type') || 'body') : '';
-      const styleKind = phType === 'title' || phType === 'ctrTitle' ? 'title'
-        : (phType === 'body' || phType === 'subTitle' || phType === 'obj' ? 'body' : 'other');
-      const ownLstStyle = (() => {
-        const txBody = xmlDescendant(shape.element, 'txBody');
-        return txBody ? xmlDescendant(txBody, 'lstStyle') : null;
-      })();
-      const inheritedSize = listStyleSize(ownLstStyle)
-        ?? listStyleSize(layoutPh?.lstStyle)
-        ?? masterTextStyles[styleKind as 'title' | 'body' | 'other'];
-
-      await appendShapeObject(ctx, shape.kind, shape.element, {
-        transform: shape.transform,
-        inheritedXfrm,
-        inheritedSize
-      });
+        const inheritedLists = [layoutPh?.lstStyle, masterTextStyles[`${styleKind}List` as 'titleList' | 'bodyList' | 'otherList']];
+        const styleFontRef = xmlDescendant(xmlDescendant(child, 'style') || child, 'fontRef');
+        const text = parsePptxText(child, fontScale, theme, inheritedSize, inheritedLists, styleFontRef);
+        const bodyProps = parseTextBodyProps(child, emuToPx);
+        // Only inspect the shape properties. Searching the whole `<p:sp>`
+        // subtree also finds text-run fills and makes ordinary text boxes
+        // look like large colored rectangles in the editor.
+        const spPr = xmlDescendant(child, 'spPr');
+        const geometry = spPr ? xmlDescendant(spPr, 'prstGeom') : null;
+        const noFill = spPr ? xmlChildrenByName(spPr, 'noFill')[0] : null;
+        const solidFill = spPr ? xmlChildrenByName(spPr, 'solidFill')[0] : null;
+        const line = spPr ? xmlChildrenByName(spPr, 'ln')[0] : null;
+        const lineFill = line ? xmlChildrenByName(line, 'solidFill')[0] : null;
+        const bounds = parsePptxGeometry(child, sourceW, sourceH, canvasH, inheritedXfrm);
+        const isTextBox = !solidFill && !lineFill;
+        // A vertical flip turns a shape's text upside down without mirroring it.
+        // On outlines that look the same either way that is a half turn, which
+        // the object's rotation can express for shape and text together.
+        const flipsText = !!text.text.trim() && xmlAttr(xmlDescendant(child, 'xfrm'), 'flipV') === '1'
+          && ['rect', 'roundRect', 'ellipse', ''].includes(xmlAttr(geometry, 'prst'));
+        if (flipsText) bounds.rotation = (bounds.rotation + 180) % 360;
+        objects.push({
+          id: `obj_import_${slideIndex}_${objects.length}`,
+          type: isTextBox ? 'textbox' : 'shape',
+          shapeType: isTextBox ? undefined : parseShapeType(child),
+          ...bounds,
+          zIndex: objects.length + 1,
+          fill: noFill || !solidFill ? 'transparent' : pptxColor(solidFill, '#ffffff', theme),
+          stroke: lineFill ? pptxColor(lineFill, '#000000', theme) : 'transparent',
+          strokeWidth: lineFill ? Math.max(0.5, (Number(xmlAttr(line, 'w')) || 12700) / 12700) : 0,
+          opacity: 1,
+          text: text.text.replaceAll('__SLIDE_INDEX__', String(slideIndex + 1)),
+          // Imported empty shapes must remain visually empty; the editor's generic
+          // prompt is only for newly created placeholders, not source artwork.
+          suppressPlaceholderPrompt: !text.text.trim(),
+          textRuns: text.textRuns.map(paragraph => paragraph.map(run => ({ ...run, text: run.text.replaceAll('__SLIDE_INDEX__', String(slideIndex + 1)) }))),
+          bulletStyle: text.bulletStyle,
+          bulletNumbering: text.bulletNumbering,
+          paragraphBullets: text.paragraphBullets,
+          paragraphStyles: text.paragraphStyles,
+          verticalAlign: text.verticalAlign,
+          flipH: !flipsText && xmlAttr(xmlDescendant(child, 'xfrm'), 'flipH') === '1',
+          flipV: !flipsText && xmlAttr(xmlDescendant(child, 'xfrm'), 'flipV') === '1',
+          fontSize: text.fontSize,
+          fontFamily: text.fontFamily,
+          fontColor: text.color,
+          fontWeight: text.bold ? '700' : '400',
+          fontStyle: text.italic ? 'italic' : 'normal',
+          textAlign: text.align,
+          textLineSpacing: text.textLineSpacing,
+          ...bodyProps
+        });
+      } else if (kind === 'pic') {
+        const bounds = parsePptxGeometry(child, sourceW, sourceH, canvasH);
+        const blip = xmlDescendant(child, 'blip');
+        const target = blip ? shapeRels.get(xmlAttr(blip, 'embed')) : undefined;
+        const src = target ? await zipImageAsDataUri(zip, target) : undefined;
+        if (src) {
+          const srcRect = xmlDescendant(child, 'srcRect');
+          const pct = (key: string) => Math.max(0, Math.min(100, (Number(xmlAttr(srcRect, key)) || 0) / 1000));
+          objects.push({ id: `obj_import_${slideIndex}_${objects.length}`, type: 'image', ...bounds, zIndex: objects.length + 1, fill: 'transparent', stroke: 'transparent', strokeWidth: 0, opacity: 1, src, flipH: xmlAttr(xmlDescendant(child, 'xfrm'), 'flipH') === '1', flipV: xmlAttr(xmlDescendant(child, 'xfrm'), 'flipV') === '1', crop: srcRect ? { left: pct('l'), top: pct('t'), right: pct('r'), bottom: pct('b') } : undefined });
+        }
+      } else if (kind === 'graphicFrame') {
+        const bounds = parsePptxGeometry(child, sourceW, sourceH, canvasH);
+        const table = xmlDescendant(child, 'tbl');
+        if (table) {
+          const tableRows = Array.from(table.getElementsByTagNameNS('*', 'tr'));
+          const rows = tableRows.map(row => Array.from(row.getElementsByTagNameNS('*', 'tc')).map(cell => Array.from(cell.getElementsByTagNameNS('*', 'p')).map(p => Array.from(p.getElementsByTagNameNS('*', 't')).map(t => t.textContent || '').join('')).join('\n')));
+          const tableStyleId = xmlAttr(xmlDescendant(table, 'tableStyleId'), 'val').toUpperCase();
+          const tableProps = xmlDescendant(table, 'tblPr');
+          const firstRowHeader = xmlAttr(tableProps, 'firstRow') !== '0';
+          // The built-in Medium Style 2 - Accent 1 is the package default. Some
+          // PowerPoint producers omit its tableStyleId, leaving only firstRow=1.
+          const isMediumAccent1 = tableStyleId.includes('5C22544A-7EE6-4342-B048-85BDC9FD1C3A') || (!tableStyleId && xmlAttr(tableProps, 'firstRow') === '1');
+          const accent = theme.accent1 || '#4472C4';
+          const tint = (hex: string, amount: number) => {
+            const rgb = hex.replace('#', '').match(/../g)?.map(v => parseInt(v, 16)) || [68, 114, 196];
+            return `#${rgb.map(v => Math.round(v + (255 - v) * amount).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+          };
+          const tableCellStyles = tableRows.map(row => Array.from(row.getElementsByTagNameNS('*', 'tc')).map(cell => {
+            const tcPr = xmlDescendant(cell, 'tcPr');
+            // Only a cell's tcPr (or table style) can set its background. A run
+            // solidFill is text colour and must never be used as a cell fill.
+            // Border lines carry their own solidFill, so only a direct child counts.
+            const fill = tcPr ? Array.from(tcPr.children).find(node => node.localName === 'solidFill') || null : null;
+            const pPr = xmlDescendant(cell, 'pPr');
+            const rPr = xmlDescendant(cell, 'rPr') || xmlDescendant(cell, 'defRPr');
+            const sz = Number(xmlAttr(rPr, 'sz'));
+            const isHeader = isMediumAccent1 && firstRowHeader && tableRows.indexOf(row) === 0;
+            const baseFill = isHeader ? accent : isMediumAccent1 ? tint(accent, tableRows.indexOf(row) % 2 ? 0.78 : 0.88) : undefined;
+            return { fill: fill ? pptxColor(fill, '#ffffff', theme) : baseFill, color: isHeader ? '#FFFFFF' : rPr ? pptxColor(xmlDescendant(rPr, 'solidFill'), '', theme) : undefined, bold: isHeader ? true : rPr ? xmlAttr(rPr, 'b') === '1' || xmlAttr(rPr, 'b') === 'true' : undefined, fontSize: sz ? Math.round(sz / 100 * fontScale) : undefined, align: PPTX_ALIGNMENT[xmlAttr(pPr, 'algn')] };
+          }));
+          const tableColumnWidths = Array.from(table.getElementsByTagNameNS('*', 'gridCol')).map(col => (Number(xmlAttr(col, 'w')) || 0) * 960 / sourceW);
+          const tableRowHeights = tableRows.map(row => (Number(xmlAttr(row, 'h')) || 0) * canvasH / sourceH);
+          objects.push({ id: `obj_import_${slideIndex}_${objects.length}`, type: 'table', ...bounds, zIndex: objects.length + 1, fill: '#ffffff', stroke: '#cbd5e1', strokeWidth: 1, opacity: 1, tableData: rows, tableCellStyles, tableColumnWidths, tableRowHeights });
+        } else {
+          const text = parsePptxText(child, fontScale, theme);
+          if (text.text) objects.push({ id: `obj_import_${slideIndex}_${objects.length}`, type: 'textbox', ...bounds, zIndex: objects.length + 1, fill: 'transparent', stroke: 'transparent', strokeWidth: 0, opacity: 1, text: text.text, fontSize: text.fontSize, fontFamily: text.fontFamily, fontColor: text.color, fontWeight: '400', textAlign: text.align, textLineSpacing: text.textLineSpacing, ...parseTextBodyProps(child, emuToPx) });
+        }
+      }
     }
 
     const notesTarget = Array.from(slideRels.entries()).find(([, target]) => target.includes('notesSlides/'))?.[1];
@@ -1153,23 +1008,31 @@ export async function importPresentationFile(file: File): Promise<{ slides: Slid
       notes = chunks.join('\n');
     }
     if (objects.length === 0) objects.push({ id: `obj_import_${slideIndex}_empty`, type: 'textbox', x: 80, y: 180, width: 800, height: 120, rotation: 0, zIndex: 1, fill: 'transparent', stroke: 'transparent', strokeWidth: 0, opacity: 1, text: `Slide ${slideIndex + 1}`, fontSize: 32, fontColor: '#64748b', fontWeight: '600', textAlign: 'center' });
-    parsedSlides.push({ id: `slide_imported_${slideIndex + 1}`, layout: slideIndex === 0 ? 'title' : 'title-content', background: { type: 'color', value: importedBackground }, objects, notes, transition: 'fade' });
+    parsedSlides.push({ id: `slide_imported_${slideIndex + 1}`, layout: slideIndex === 0 ? 'title' : 'title-content', background: { type: importedBackground.includes('gradient') ? 'gradient' : 'color', value: importedBackground, imageSrc: backgroundImageSrc }, objects, notes, transition: 'fade' });
   }
 
   if (parsedSlides.length === 0) {
     parsedSlides.push({ id: 'slide_imported_1', layout: 'title', background: { type: 'color', value: '#ffffff' }, objects: [{ id: 'obj_import_0', type: 'textbox', x: 80, y: 200, width: 800, height: 100, rotation: 0, zIndex: 1, fill: 'transparent', stroke: 'transparent', strokeWidth: 0, opacity: 1, text: fileNameWithoutExt, fontSize: 40, fontWeight: '700', fontColor: '#0f6cbd', textAlign: 'center' }], notes: '', transition: 'fade' });
   }
+  const themePart = Object.keys(zip.files).filter(name => /^ppt\/theme\/theme\d+\.xml$/.test(name)).sort()[0];
+  const themeDoc = themePart ? parser.parseFromString(await zip.files[themePart].async('text'), 'application/xml') : null;
+  const themeFont = (slot: 'majorFont' | 'minorFont') => {
+    const font = themeDoc ? xmlDescendant(themeDoc.documentElement, slot) : null;
+    const face = font ? xmlAttr(xmlDescendant(font, 'latin'), 'typeface') : '';
+    return face ? `${face}, Arial, sans-serif` : 'Segoe UI, sans-serif';
+  };
+  const colors = parseThemeColors(themePart ? await zip.files[themePart].async('text') : null);
   const importedTheme: PresentationTheme = {
     id: 'imported',
     name: 'Imported Theme',
-    fontHeading: themeFonts.major ? `${themeFonts.major}, Arial, sans-serif` : 'Segoe UI, sans-serif',
-    fontBody: themeFonts.minor ? `${themeFonts.minor}, Arial, sans-serif` : 'Segoe UI, sans-serif',
-    colorPrimary: theme.accent1 || '#d83b01',
-    colorSecondary: theme.accent2 || '#ea580c',
-    colorAccent: theme.accent6 || theme.accent1 || '#0f6cbd',
-    colorBackground: theme.bg1 || theme.lt1 || '#ffffff',
-    colorSurface: theme.lt2 || theme.bg2 || '#f8fafc',
-    colorText: theme.tx1 || theme.dk1 || '#1e293b'
+    fontHeading: themeFont('majorFont'),
+    fontBody: themeFont('minorFont'),
+    colorPrimary: colors.accent1,
+    colorSecondary: colors.accent2,
+    colorAccent: colors.accent6,
+    colorBackground: colors.bg1,
+    colorSurface: colors.lt2,
+    colorText: colors.tx1
   };
   return { slides: parsedSlides, title: fileNameWithoutExt, aspectRatio, theme: importedTheme };
 }

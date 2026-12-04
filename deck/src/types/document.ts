@@ -186,7 +186,15 @@ export interface SlideObject {
   
   // Text specific
   text?: string;
+  /** Imported DrawingML runs, retained per paragraph for faithful rendering/export. */
+  textRuns?: Array<Array<{ text: string; bold?: boolean; italic?: boolean; color?: string; fontFamily?: string; fontSize?: number; break?: boolean }>>;
+  bulletStyle?: string;
+  bulletNumbering?: string;
+  paragraphBullets?: Array<{ char?: string; numbering?: string; color?: string; fontFamily?: string }>;
+  /** Per-paragraph DrawingML alignment and hanging-indent values, in canvas pixels. */
+  paragraphStyles?: Array<{ align?: 'left' | 'center' | 'right' | 'justify'; marginLeft?: number; indent?: number }>;
   placeholder?: string;
+  suppressPlaceholderPrompt?: boolean;
   fontSize?: number;
   fontFamily?: string;
   fontColor?: string;
@@ -215,6 +223,9 @@ export interface SlideObject {
   
   // Image specific
   src?: string;
+  crop?: { left: number; top: number; right: number; bottom: number };
+  flipH?: boolean;
+  flipV?: boolean;
   
   // Icon specific
   iconId?: string;
@@ -222,6 +233,9 @@ export interface SlideObject {
   
   // Table specific
   tableData?: string[][]; // 2D array of cell texts
+  tableCellStyles?: Array<Array<{ fill?: string; color?: string; bold?: boolean; fontSize?: number; align?: 'left' | 'center' | 'right' | 'justify' }>>;
+  tableColumnWidths?: number[];
+  tableRowHeights?: number[];
   
   // Animation
   animation?: 'none' | 'fade-in' | 'fly-in' | 'zoom-in' | 'bounce';
@@ -233,6 +247,7 @@ export interface Slide {
   background: {
     type: 'color' | 'gradient';
     value: string;
+    imageSrc?: string;
   };
   objects: SlideObject[];
   notes: string;

@@ -423,6 +423,12 @@ app.whenReady().then(async () => {
       neatDocxCoverage >= 0.95,
       `${Math.round(neatDocxCoverage * 100)}% of the source words in ${path.basename(neatDocx.file)}`
     );
+    const neatPageBreaks = (neatDocx.documentXml.match(/<w:br\b[^>]*w:type="page"/g) || []).length;
+    check(
+      'The editable Word export preserves the source page count',
+      neatPageBreaks >= pdf.numPages - 1,
+      `${neatPageBreaks} explicit page break(s) for ${pdf.numPages} source pages`
+    );
 
     // ---------------------------------------------------------------- MODE B
     section('MODE 2 — KEEP IT EXACTLY AS THE PDF');
@@ -463,6 +469,23 @@ app.whenReady().then(async () => {
       'The Word file still carries the source text',
       exactDocxCoverage >= 0.95,
       `${Math.round(exactDocxCoverage * 100)}% of the source words`
+    );
+    const exactPageBreaks = (exactDocx.documentXml.match(/<w:br\b[^>]*w:type="page"/g) || []).length;
+    check(
+      'The exact Word export places each page image on its own page',
+      exactPageBreaks >= pdf.numPages - 1,
+      `${exactPageBreaks} explicit page break(s) for ${pdf.numPages} page image(s)`
+    );
+    const extents = [...exactDocx.documentXml.matchAll(/<wp:extent\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"/g)]
+      .slice(0, pdf.numPages).map((match) => [Number(match[1]), Number(match[2])]);
+    const dimensionWithinFivePercent = extents.length === pdf.numPages && extents.every(([width, height]) =>
+      Math.abs(width / 12700 - sourcePages[0].widthPt) <= sourcePages[0].widthPt * 0.05 &&
+      Math.abs(height / 12700 - sourcePages[0].heightPt) <= sourcePages[0].heightPt * 0.05
+    );
+    check(
+      'Exported page image dimensions match the PDF within 5%',
+      dimensionWithinFivePercent,
+      `${extents.length} page image extent(s) compared with ${sourcePages[0].widthPt}×${sourcePages[0].heightPt} pt`
     );
 
     // The reproduced page is measured against the geometry of the source page.

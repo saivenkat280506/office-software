@@ -52,6 +52,7 @@ export interface PdfTextQuality {
   sourceWordCount: number;
   importedWordCount: number;
   sourceCoverage: number;
+  orderFidelity: number;
   pages: number;
   textPages: number;
 }
@@ -79,6 +80,26 @@ export function calculatePdfTextCoverage(sourceText: string, importedText: strin
   return calculateTokenCoverage(wordTokens(sourceText), importedText);
 }
 
+/** Share of adjacent source word pairs that survive in the imported text: how
+ * much of the reading order is intact. Linear, and one stray repeat cannot
+ * throw the rest of the document out of step. */
+export function calculatePdfTextOrderFidelity(sourceText: string, importedText: string): number {
+  const pairs = (text: string) => wordTokens(text).map((token, i, all) => `${all[i - 1]} ${token}`).slice(1);
+  const source = pairs(sourceText);
+  if (source.length === 0) return 1;
+  const available = new Map<string, number>();
+  for (const pair of pairs(importedText)) available.set(pair, (available.get(pair) || 0) + 1);
+  let matched = 0;
+  for (const pair of source) {
+    const left = available.get(pair) || 0;
+    if (left > 0) {
+      matched++;
+      available.set(pair, left - 1);
+    }
+  }
+  return matched / source.length;
+}
+
 /**
  * Compare the generated DOCX text with text independently extracted from the
  * source PDF. This catches successful-but-lossy conversions that used to be
@@ -95,12 +116,14 @@ export async function auditPdfDocxText(
   const sourceTokens: string[] = [];
   let sourceWordCount = 0;
   let textPages = 0;
+  const sourceTextParts: string[] = [];
 
   try {
     for (let pageNumber = 1; pageNumber <= pageLimit; pageNumber++) {
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent();
       const pageText = content.items.map(item => 'str' in item ? item.str : '').join(' ');
+      sourceTextParts.push(pageText);
       const tokens = wordTokens(pageText);
       if (tokens.length > 0) textPages++;
       sourceWordCount += tokens.length;
@@ -116,6 +139,7 @@ export async function auditPdfDocxText(
     sourceWordCount,
     importedWordCount: importedTokens.length,
     sourceCoverage: calculateTokenCoverage(sourceTokens, importedText),
+    orderFidelity: calculatePdfTextOrderFidelity(sourceTextParts.join(' '), importedText),
     pages: pageLimit,
     textPages
   };
@@ -123,6 +147,31 @@ export async function auditPdfDocxText(
 
 function countHtml(html: string, tag: string): number {
   return (html.match(new RegExp(`<${tag}\\b`, 'gi')) || []).length;
+}
+
+function textCandidateScore(quality: PdfTextQuality): number {
+  return Math.min(quality.sourceCoverage, quality.orderFidelity);
+}
+
+async function chooseExtractTextCandidate(
+  docxCandidate: ConvertedPdfDocument,
+  geometryCandidate: ConvertedPdfDocument | null,
+  sourceFile: File | Uint8Array,
+  options: PdfConversionOptions
+): Promise<ConvertedPdfDocument> {
+  if (!geometryCandidate) return docxCandidate;
+  const [docxQuality, geometryQuality] = await Promise.all([
+    auditPdfDocxText(sourceFile, docxCandidate.rawText, options.maxPages),
+    auditPdfDocxText(sourceFile, geometryCandidate.rawText, options.maxPages)
+  ]);
+  // The geometry pipeline yields real headings and blocks, so it stays the
+  // choice unless pdf2docx keeps materially more of the source's reading order.
+  // pdf2docx follows the page far more closely, but never marks headings. The
+  // geometry pipeline is worth taking when it recovered a heading outline without
+  // losing anything pdf2docx kept, or when pdf2docx lost materially more text.
+  const gain = textCandidateScore(geometryQuality) - textCandidateScore(docxQuality);
+  const outlined = (geometryCandidate.html.match(/<h[1-6]\b/g) || []).length >= 2;
+  return gain > 0.02 || (outlined && gain >= 0) ? geometryCandidate : docxCandidate;
 }
 
 async function buildDocxConversion(
@@ -138,13 +187,27 @@ async function buildDocxConversion(
 
   if (shouldUseNativePdfLayout(imported.html) ||
       (options.enableOcr && quality.textPages < quality.pages) ||
-      (quality.sourceWordCount >= 20 && quality.sourceCoverage < 0.82)) {
+      (quality.sourceWordCount >= 20 && (quality.sourceCoverage < 0.9 || quality.orderFidelity < 0.75))) {
     report(onProgress, 'reconstructing', 'Repairing conversion quality', 80,
       'The DOCX conversion lost source content or produced unstable tables; rebuilding from PDF page geometry...');
     const rebuilt = await runPdfConversionPipeline(sourceFile, fileName, options, onProgress);
-    if (quality.sourceCoverage < 0.82 && quality.sourceWordCount >= 20) {
+    if (quality.sourceWordCount >= 20 && (quality.sourceCoverage < 0.9 || quality.orderFidelity < 0.75)) {
+      const rebuiltQuality = await auditPdfDocxText(sourceFile, rebuilt.rawText, options.maxPages);
+      if (textCandidateScore(quality) > textCandidateScore(rebuiltQuality)) return {
+        title: cleanTitle,
+        html: imported.html,
+        rawText: imported.rawText,
+        pageCount: quality.pages,
+        wordCount: imported.wordCount,
+        paragraphCount: countHtml(imported.html, 'p'),
+        tableCount: countHtml(imported.html, 'table'),
+        imageCount: countHtml(imported.html, 'img'),
+        warnings: [`Geometry rebuild scored ${Math.round(textCandidateScore(rebuiltQuality) * 100)}%; pdf2docx scored ${Math.round(textCandidateScore(quality) * 100)}%.`],
+        conversionMode: options.mode || 'editable-flow',
+        settings: imported.settings
+      };
       rebuilt.warnings = [...(rebuilt.warnings || []),
-        `The DOCX conversion preserved ${Math.round(quality.sourceCoverage * 100)}% of source text; the document was rebuilt from PDF geometry.`];
+        `The DOCX conversion preserved ${Math.round(quality.sourceCoverage * 100)}% of source words in ${Math.round(quality.orderFidelity * 100)}% source order; the document was rebuilt from PDF geometry.`];
     }
     return rebuilt;
   }
@@ -153,7 +216,7 @@ async function buildDocxConversion(
   if (quality.textPages < quality.pages) {
     warnings.push(`${quality.pages - quality.textPages} page(s) contain no extractable text. Enable OCR for scanned pages.`);
   }
-  if (quality.sourceWordCount >= 20 && quality.sourceCoverage < 0.97) {
+  if (quality.sourceWordCount >= 20 && (quality.sourceCoverage < 0.97 || quality.orderFidelity < 0.97)) {
     warnings.push(`Text audit found ${Math.round((1 - quality.sourceCoverage) * 100)}% of source words missing from the editable DOCX.`);
   }
 
@@ -229,19 +292,17 @@ export async function convertPdfToWord(
     return runPdfConversionPipeline(file, fileName, options, onProgress);
   }
 
-  // "Extract the text" rebuilds the document from the PDF's own structure, so
-  // the headings, paragraphs, lists and tables arrive as real editable blocks
-  // instead of the flattened paragraphs the document engine produces.
+  // Run the JS reconstruction as a fallback candidate. Desktop installations
+  // have pdf2docx available and its per-page DOCX geometry is substantially
+  // more faithful for ordinary text PDFs; the candidate is used when that
+  // route is unavailable or when its text audit detects a loss.
   let extractedText: ConvertedPdfDocument | null = null;
   if (options.mode === 'extract-text') {
     report(onProgress, 'extracting', 'Extracting the text and its structure', 35, 'Reading headings, paragraphs, lists and tables from the PDF...');
     extractedText = await runPdfConversionPipeline(file, fileName, options, onProgress);
-    if (extractedText.wordCount > 0 && (extractedText.paragraphCount || 0) > 0) {
-      return extractedText;
+    if (!extractedText.wordCount || !(extractedText.paragraphCount || 0)) {
+      report(onProgress, 'extracting', 'Looking for a text layer', 45, 'This PDF has no selectable text - trying the document engine...');
     }
-    // The PDF carries no selectable text (a scan, for instance). The document
-    // engine still recovers some of those, so it gets its turn below.
-    report(onProgress, 'extracting', 'Looking for a text layer', 45, 'This PDF has no selectable text - trying the document engine...');
   }
 
   report(onProgress, 'validating', 'Validating PDF', 15, 'Initializing high-fidelity PDF to Word converter (pdf2docx)...');
@@ -258,7 +319,9 @@ export async function convertPdfToWord(
         report(onProgress, 'adapting', 'Adapting Document', 85, 'Importing generated DOCX into Word editor model...');
 
         const docxFile = base64ToFile(res.docxBase64, res.filename || `${cleanTitle}.docx`);
-        return await buildDocxConversion(docxFile, file, fileName, options, onProgress);
+        const converted = await buildDocxConversion(docxFile, file, fileName, options, onProgress);
+        if (options.mode === 'extract-text') return chooseExtractTextCandidate(converted, extractedText, file, options);
+        return converted;
       }
     }
   } catch (electronErr) {
@@ -283,7 +346,9 @@ export async function convertPdfToWord(
         const docxFile = new File([docxBlob], `${cleanTitle}.docx`, {
           type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
         });
-        return await buildDocxConversion(docxFile, file, fileName, options, onProgress);
+        const converted = await buildDocxConversion(docxFile, file, fileName, options, onProgress);
+        if (options.mode === 'extract-text') return chooseExtractTextCandidate(converted, extractedText, file, options);
+        return converted;
       }
     }
   } catch (apiErr) {
@@ -307,7 +372,9 @@ export async function convertPdfToWord(
         report(onProgress, 'adapting', 'Adapting Document', 90, 'Importing converted DOCX into Word editor model...');
 
         const docxFile = base64ToFile(data.docx_base64, `${cleanTitle}.docx`);
-        return await buildDocxConversion(docxFile, file, fileName, options, onProgress);
+        const converted = await buildDocxConversion(docxFile, file, fileName, options, onProgress);
+        if (options.mode === 'extract-text') return chooseExtractTextCandidate(converted, extractedText, file, options);
+        return converted;
       }
     }
   } catch (backendErr) {

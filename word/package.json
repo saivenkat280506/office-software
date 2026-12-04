@@ -17,7 +17,7 @@
     "electron:dev": "NODE_ENV=development electron electron/main.cjs",
     "electron:start": "vite build && electron electron/main.cjs",
     "start": "vite build && electron electron/main.cjs",
-    "test": "tsx test/verify-office.mjs",
+    "test": "node --import tsx test/verify-office.mjs && node --import tsx test/verify-pdf-fidelity.mjs",
     "test:open-pdf": "npm run build && electron test/verify-docx-open-and-pdf.mjs",
     "dist:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
     "dist:mac:arm64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64",
@@ -25,10 +25,12 @@
     "dist:mac:all": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --x64",
     "dist:win": "npm run build && electron-builder --win",
     "dist:linux": "npm run build && electron-builder --linux",
-    "dist:all": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder -mwl"
+    "dist:all": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder -mwl",
+    "test:pdf-modes": "npm run build && electron test/verify-pdf-to-word-modes.mjs"
   },
   "dependencies": {
     "@fontpkg/segoe-ui": "^5.67.0",
+    "@xmldom/xmldom": "^0.8.11",
     "@tiptap/extension-color": "^3.32.0",
     "@tiptap/extension-font-family": "^3.32.0",
     "@tiptap/extension-highlight": "^3.32.0",

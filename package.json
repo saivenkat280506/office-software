@@ -27,6 +27,7 @@
     "release:mac:all": "npm --prefix word run dist:mac:all && npm --prefix deck run dist:mac:all",
     "release:win": "npm --prefix word run dist:win && npm --prefix deck run dist:win",
     "release:linux": "npm --prefix word run dist:linux && npm --prefix deck run dist:linux",
-    "release:all": "npm --prefix word run dist:all && npm --prefix deck run dist:all"
+    "release:all": "npm --prefix word run dist:all && npm --prefix deck run dist:all",
+    "test:pdf-modes": "npm --prefix word run test:pdf-modes"
   }
 }

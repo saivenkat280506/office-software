@@ -134,6 +134,9 @@ export const SlideShowView: React.FC<SlideShowViewProps> = ({
           className={`slideshow-stage ${currentSlide.transition && currentSlide.transition !== 'none' ? `slide-transition-${currentSlide.transition}` : ''}`}
           style={{
             background: currentSlide.background.value,
+            backgroundImage: currentSlide.background.imageSrc ? `url(${currentSlide.background.imageSrc})` : undefined,
+            backgroundSize: currentSlide.background.imageSrc ? 'cover' : undefined,
+            backgroundPosition: 'center',
             transform: `scale(${scale})`
           }}
           onClick={(e) => e.stopPropagation()}

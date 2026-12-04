@@ -271,6 +271,9 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
           width: canvasWidth,
           height: canvasHeight,
           background: slide.background.value,
+          backgroundImage: slide.background.imageSrc ? `url(${slide.background.imageSrc})` : undefined,
+          backgroundSize: slide.background.imageSrc ? 'cover' : undefined,
+          backgroundPosition: 'center',
           transform: `scale(${zoom / 100})`,
           transformOrigin: 'center center',
           transition: isInteracting ? 'none' : 'transform 0.15s ease'
@@ -287,7 +290,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                 object={obj}
                 isSelected={obj.id === selectedObjectId}
                 onSelect={() => onSelectObject(obj.id)}
-                onTextChange={(newText) => onUpdateObject({ ...obj, text: newText })}
+                onTextChange={(newText) => onUpdateObject({ ...obj, text: newText, ...(newText !== obj.text ? { textRuns: undefined } : {}) })}
               />
             </div>
           ))}

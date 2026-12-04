@@ -37,7 +37,9 @@ function adaptToEditableFlow(ir: PdfDocumentIR, mode: PdfConversionMode = 'edita
 
     if (pageIdx > 0) {
       // Natural page break between document pages
-      htmlParts.push('<div class="office-page-break" style="page-break-after: always; height: 1px;"></div>');
+      htmlParts.push(mode === 'extract-text'
+        ? '<div class="office-page-break office-explicit-page-break" data-explicit-break="1" style="page-break-after: always; display:none;"></div>'
+        : '<div class="office-page-break" style="page-break-after: always; height: 1px;"></div>');
     }
 
     fullRawText += (page.rawText || '') + '\n\n';
@@ -96,6 +98,7 @@ function adaptToEditableFlow(ir: PdfDocumentIR, mode: PdfConversionMode = 'edita
         }
         if (!currentListType) listStartY = para.bbox.y;
         currentListType = itemType;
+        if (listItems.length === 0) listStartY = para.bbox.y;
         // Strip bullet prefix from text for native list
         listItems.push(`<li style="margin-bottom: 4px;">${renderFormattedSpans(para, true)}</li>`);
       } else {
@@ -121,7 +124,7 @@ function adaptToEditableFlow(ir: PdfDocumentIR, mode: PdfConversionMode = 'edita
           bbox: img.bbox,
           render: () =>
             `<div style="text-align: center; margin: 16px 0;">` +
-            `<img src="${img.dataUrl}" alt="Document Image" style="max-width: 100%; height: auto; border: 1px solid #e1dfdd; border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.08);" />` +
+            `<img src="${img.dataUrl}" alt="Document Image" style="width:${img.bbox.width.toFixed(2)}pt; height:${img.bbox.height.toFixed(2)}pt; max-width:100%; object-fit:contain; border: 1px solid #e1dfdd; border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.08);" />` +
             `</div>`
         });
       }
@@ -375,7 +378,7 @@ function adaptToExactFidelity(ir: PdfDocumentIR): ConvertedPdfDocument {
     imageCount += page.images.length;
 
     if (pageIdx > 0) {
-      combinedHtml += '<div class="office-page-break" style="page-break-after: always; display: none;"></div>';
+      combinedHtml += '<div class="office-page-break office-explicit-page-break" data-explicit-break="1" style="page-break-after: always; display:none;"></div>';
     }
 
     const isA4 = ir.detectedPageSize === 'A4';

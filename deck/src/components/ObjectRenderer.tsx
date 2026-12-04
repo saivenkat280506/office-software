@@ -31,6 +31,23 @@ function isPlaceholderPrompt(text: string | undefined, placeholder?: string): bo
   return PLACEHOLDER_PROMPTS.includes(current);
 }
 
+function bulletNumber(type: string, index: number): string {
+  const n = index + 1;
+  if (type.toLowerCase().includes('roman')) {
+    let value = n; let out = '';
+    for (const [number, numeral] of [[1000,'m'],[900,'cm'],[500,'d'],[400,'cd'],[100,'c'],[90,'xc'],[50,'l'],[40,'xl'],[10,'x'],[9,'ix'],[5,'v'],[4,'iv'],[1,'i']] as Array<[number,string]>) while (value >= number) { out += numeral; value -= number; }
+    if (type.includes('Uc')) out = out.toUpperCase();
+    return type.toLowerCase().includes('paren') ? `(${out})` : `${out}.`;
+  }
+  if (type.toLowerCase().includes('alpha')) {
+    let value = n; let out = '';
+    while (value > 0) { value--; out = String.fromCharCode(97 + value % 26) + out; value = Math.floor(value / 26); }
+    if (type.includes('Uc')) out = out.toUpperCase();
+    return type.toLowerCase().includes('paren') ? `(${out})` : `${out}.`;
+  }
+  return type.toLowerCase().includes('paren') ? `${n})` : `${n}.`;
+}
+
 export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
   object,
   isSelected,
@@ -64,6 +81,20 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
     iconColor,
     tableData
   } = object;
+  // A bare number would be a line-height multiplier, so lengths carry their unit.
+  const paragraphLineHeight = typeof object.textLineSpacing === 'number' && object.textLineSpacing > 0
+    ? `${object.textLineSpacing}px`
+    : undefined;
+  let autoNumberIndex = 0;
+  const richText = object.textRuns?.length ? object.textRuns.map((paragraph, pIndex) => {
+    const bullet = object.paragraphBullets?.[pIndex];
+    const hasText = paragraph.some(run => !run.break && run.text.trim());
+    const numbering = bullet?.numbering || object.bulletNumbering;
+    const marker = hasText ? (bullet?.char || (numbering ? bulletNumber(numbering, autoNumberIndex) : (object.bulletStyle || ''))) : '';
+    if (hasText && numbering) autoNumberIndex++;
+    const pStyle = object.paragraphStyles?.[pIndex];
+    return <div key={pIndex} data-text-paragraph="true" style={{ flexShrink: 0, minHeight: paragraphLineHeight || (object.fontSize || 18) * 1.3, lineHeight: paragraphLineHeight, textAlign: pStyle?.align || undefined, marginLeft: pStyle?.marginLeft, textIndent: pStyle?.indent }}>{marker ? <span data-bullet-marker="true" style={{ color: bullet?.color || undefined, fontFamily: bullet?.fontFamily || undefined }}>{marker} </span> : null}{paragraph.map((run, rIndex) => run.break ? <br key={rIndex} /> : <span key={rIndex} style={{ fontWeight: run.bold ? 700 : undefined, fontStyle: run.italic ? 'italic' : undefined, color: run.color || undefined, fontFamily: run.fontFamily || undefined, fontSize: run.fontSize || undefined }}>{run.text === '__SLIDE_INDEX__' ? String((Number(object.text) || 1)) : run.text}</span>)}</div>;
+  }) : text;
 
   const style: React.CSSProperties = {
     position: 'absolute',
@@ -306,7 +337,7 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
         </div>
       ) : type === 'shape' ? (
         <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-          <svg width="100%" height="100%" style={{ overflow: 'visible', display: 'block' }}>
+          <svg width="100%" height="100%" style={{ overflow: 'visible', display: 'block', transform: `${object.flipH ? 'scaleX(-1)' : ''} ${object.flipV ? 'scaleY(-1)' : ''}`.trim() || undefined, transformOrigin: 'center' }}>
             {renderShapePath()}
           </svg>
 
@@ -333,6 +364,7 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
                 position: 'absolute',
                 inset: 8,
                 display: 'flex',
+                flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
                 textAlign: textAlign || 'center',
@@ -353,7 +385,7 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
                 zIndex: 10
               }}
             >
-              {text || ''}
+              {richText || ''}
             </div>
           ) : (
             text ? (
@@ -362,6 +394,7 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
                   position: 'absolute',
                   inset: 8,
                   display: 'flex',
+                  flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
                   textAlign: textAlign || 'center',
@@ -381,12 +414,18 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
                   zIndex: 5
                 }}
               >
-                {text}
+            {richText}
               </div>
             ) : null
           )}
         </div>
       ) : null}
+
+      {type === 'line' && (
+        <svg width="100%" height="100%" style={{ overflow: 'visible', display: 'block' }}>
+          <line x1={strokeWidth / 2} y1={strokeWidth / 2} x2={width - strokeWidth / 2} y2={height - strokeWidth / 2} stroke={stroke && stroke !== 'transparent' ? stroke : '#000000'} strokeWidth={strokeWidth || 1} />
+        </svg>
+      )}
 
       {type === 'textbox' && (
         <div
@@ -396,7 +435,7 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
           }}
           contentEditable={isEditingText && !isPresentationMode}
           suppressContentEditableWarning
-          data-placeholder={object.placeholder || 'Click to add text'}
+          data-placeholder={object.suppressPlaceholderPrompt ? '' : object.placeholder || 'Click to add text'}
           onPaste={(e) => {
             e.preventDefault();
             const raw = e.clipboardData.getData('text/plain') || '';
@@ -444,6 +483,8 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
             fontStyle: fontStyle || 'normal',
             textDecoration: (object as any).textDecoration || 'none',
             textAlign: textAlign || 'left',
+            // Each paragraph is one flex item; its run spans stay inline so
+            // rich words wrap together while the body anchor remains effective.
             display: 'flex',
             flexDirection: 'column',
             justifyContent: object.verticalAlign === 'middle' ? 'center' : object.verticalAlign === 'bottom' ? 'flex-end' : 'flex-start',
@@ -456,7 +497,7 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
             cursor: isPresentationMode ? 'default' : isEditingText ? 'text' : 'default'
           }}
         >
-          {text}
+          {richText || text}
         </div>
       )}
 
@@ -465,9 +506,13 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
           src={src}
           alt="Slide Graphic"
           style={{
-            width: '100%',
-            height: '100%',
-            objectFit: 'contain',
+            width: object.crop ? `${100 / Math.max(0.01, 1 - (object.crop.left + object.crop.right) / 100)}%` : '100%',
+            height: object.crop ? `${100 / Math.max(0.01, 1 - (object.crop.top + object.crop.bottom) / 100)}%` : '100%',
+            objectFit: object.crop ? 'fill' : 'contain',
+            position: object.crop ? 'absolute' : undefined,
+            left: object.crop ? `${-object.crop.left / Math.max(0.01, 1 - (object.crop.left + object.crop.right) / 100)}%` : undefined,
+            top: object.crop ? `${-object.crop.top / Math.max(0.01, 1 - (object.crop.top + object.crop.bottom) / 100)}%` : undefined,
+            transform: `${object.flipH ? 'scaleX(-1)' : ''} ${object.flipV ? 'scaleY(-1)' : ''}`.trim() || undefined,
             pointerEvents: 'none'
           }}
         />
@@ -477,17 +522,20 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
         <table style={{ width: '100%', height: '100%', borderCollapse: 'collapse' }}>
           <tbody>
             {tableData.map((row, rIdx) => (
-              <tr key={rIdx}>
+              <tr key={rIdx} style={object.tableRowHeights?.[rIdx] ? { height: object.tableRowHeights[rIdx] } : undefined}>
                 {row.map((cell, cIdx) => (
                   <td
                     key={cIdx}
                     style={{
-                      border: '1px solid #cbd5e1',
+                      border: '1px solid #ffffff',
                       padding: 6,
-                      fontSize: fontSize || 13,
-                      color: fontColor || '#1e293b',
-                      backgroundColor: rIdx === 0 ? '#f1f5f9' : '#ffffff',
-                      fontWeight: rIdx === 0 ? '600' : 'normal'
+                      width: object.tableColumnWidths?.[cIdx] || undefined,
+                      fontSize: object.tableCellStyles?.[rIdx]?.[cIdx]?.fontSize || fontSize || 13,
+                      color: object.tableCellStyles?.[rIdx]?.[cIdx]?.color || fontColor || '#1e293b',
+                      backgroundColor: object.tableCellStyles?.[rIdx]?.[cIdx]?.fill || (rIdx === 0 ? '#f1f5f9' : '#ffffff'),
+                      fontWeight: object.tableCellStyles?.[rIdx]?.[cIdx]?.bold ? 700 : rIdx === 0 ? '600' : 'normal',
+                      textAlign: object.tableCellStyles?.[rIdx]?.[cIdx]?.align || 'left',
+                      whiteSpace: 'pre-wrap'
                     }}
                   >
                     {cell}

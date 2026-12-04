@@ -142,6 +142,9 @@ export interface WordComment {
 export interface WordHeaderFooter {
   enabled: boolean;
   text?: string;
+  html?: string;
+  firstPageHtml?: string;
+  evenPageHtml?: string;
   showPageNumber?: boolean;
   align?: 'left' | 'center' | 'right' | 'split';
 }
