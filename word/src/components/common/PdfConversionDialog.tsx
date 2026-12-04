@@ -44,7 +44,7 @@ export const PdfConversionDialog: React.FC<PdfConversionDialogProps> = ({
   const [pageCount, setPageCount] = useState<number>(0);
 
   // Settings
-  const [mode, setMode] = useState<PdfConversionMode>('editable-flow');
+  const [mode, setMode] = useState<PdfConversionMode>('extract-text');
   const [enableOcr, setEnableOcr] = useState<boolean>(false);
   const [ocrLanguage, setOcrLanguage] = useState<string>('eng');
 
@@ -64,6 +64,20 @@ export const PdfConversionDialog: React.FC<PdfConversionDialogProps> = ({
       handleFileSelected(initialFile);
     }
   }, [initialFile]);
+
+  // The dialog stays mounted while it is closed, so its state has to be reset
+  // when it is opened again. Otherwise the second PDF opens onto the result
+  // of the first one.
+  useEffect(() => {
+    if (isOpen) {
+      setStatus('idle');
+      setResult(null);
+      setErrorMessage(null);
+      setProgress(null);
+      setValidationError(null);
+      setPageCount(0);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -217,9 +231,9 @@ export const PdfConversionDialog: React.FC<PdfConversionDialogProps> = ({
               <FileText size={18} />
             </div>
             <div>
-              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Convert PDF to Editable Word</h2>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Convert PDF to Word</h2>
               <span style={{ fontSize: 12, color: 'var(--text-secondary, #605e5c)' }}>
-                Offline layout reconstruction, tables, and typography
+                Extract the text into a tidy document, or keep every page exactly as the PDF drew it
               </span>
             </div>
           </div>
@@ -346,14 +360,14 @@ export const PdfConversionDialog: React.FC<PdfConversionDialogProps> = ({
                   Conversion Mode
                 </label>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  {/* Mode A: Editable Layout */}
+                  {/* Mode A: Extract the text */}
                   <div
-                    onClick={() => setMode('editable-flow')}
+                    onClick={() => setMode('extract-text')}
                     style={{
-                      border: mode === 'editable-flow' ? `2px solid ${brandColor}` : '1px solid var(--border-subtle, #d2d0ce)',
+                      border: mode === 'extract-text' ? `2px solid ${brandColor}` : '1px solid var(--border-subtle, #d2d0ce)',
                       borderRadius: 8,
                       padding: 14,
-                      backgroundColor: mode === 'editable-flow' ? 'rgba(15, 108, 189, 0.05)' : 'var(--bg-surface)',
+                      backgroundColor: mode === 'extract-text' ? 'rgba(15, 108, 189, 0.05)' : 'var(--bg-surface)',
                       cursor: 'pointer',
                       transition: 'all 0.15s ease'
                     }}
@@ -361,7 +375,7 @@ export const PdfConversionDialog: React.FC<PdfConversionDialogProps> = ({
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13.5 }}>
                         <FileEdit size={16} color={brandColor} />
-                        Editable Layout
+                        Extract the text
                       </div>
                       <span style={{
                         fontSize: 10,
@@ -375,11 +389,11 @@ export const PdfConversionDialog: React.FC<PdfConversionDialogProps> = ({
                       </span>
                     </div>
                     <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.45 }}>
-                      Produces flowing paragraphs, headings, lists, and genuine editable tables. Best for rewriting, copying, and normal word processing.
+                      Turns the PDF into tidy, flowing Word content: paragraphs, headings, lists and real editable tables. Best for rewriting, copying and everyday editing.
                     </p>
                   </div>
 
-                  {/* Mode B: Maximum Visual Fidelity */}
+                  {/* Mode B: Keep the PDF as it is */}
                   <div
                     onClick={() => setMode('exact-fidelity')}
                     style={{
@@ -394,7 +408,7 @@ export const PdfConversionDialog: React.FC<PdfConversionDialogProps> = ({
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13.5 }}>
                         <Eye size={16} color={brandColor} />
-                        Visual Fidelity
+                        Keep it exactly as the PDF
                       </div>
                       <span style={{
                         fontSize: 10,
@@ -408,7 +422,7 @@ export const PdfConversionDialog: React.FC<PdfConversionDialogProps> = ({
                       </span>
                     </div>
                     <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.45 }}>
-                      Preserves exact pixel coordinates, font spacing, and vector background graphics matching the PDF geometry 1:1.
+                      Every page is reproduced the way the PDF draws it — fonts, spacing, rules, colours and images — page for page. The text stays selectable on top.
                     </p>
                   </div>
                 </div>
@@ -525,7 +539,7 @@ export const PdfConversionDialog: React.FC<PdfConversionDialogProps> = ({
                 marginBottom: 18
               }}>
                 <CheckCircle2 size={20} />
-                <span>PDF successfully converted into editable Word document!</span>
+                <span>PDF successfully converted into a Word document!</span>
               </div>
 
               {/* Metrics Grid */}
@@ -549,7 +563,7 @@ export const PdfConversionDialog: React.FC<PdfConversionDialogProps> = ({
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Tables</div>
                 </div>
                 <div style={{ padding: '12px 8px', backgroundColor: 'var(--bg-surface-alt, #f8f9fa)', borderRadius: 6, border: '1px solid var(--border-subtle)' }}>
-                  <div style={{ fontSize: 18, fontWeight: 700, color: brandColor }}>{result.conversionMode === 'editable-flow' ? 'Flow' : 'Fidelity'}</div>
+                  <div style={{ fontSize: 18, fontWeight: 700, color: brandColor }}>{result.conversionMode === 'exact-fidelity' ? 'Fidelity' : 'Flow'}</div>
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Mode</div>
                 </div>
               </div>

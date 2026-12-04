@@ -19,6 +19,13 @@ import { reconstructParagraphsAndLayout } from './layoutReconstructor';
 import { performLocalOcr } from './ocrService';
 import { adaptIrToWordDocument } from './nativeAdapter';
 
+/**
+ * Resolution of the page picture used by the "exactly as the PDF" mode.
+ * 2x the PDF's own point size is about 144 DPI - sharp on screen and in
+ * print, while keeping the document a sane size.
+ */
+const EXACT_PAGE_RASTER_SCALE = 2;
+
 export async function runPdfConversionPipeline(
   file: File | Uint8Array,
   fileName: string = 'document.pdf',
@@ -103,7 +110,10 @@ export async function runPdfConversionPipeline(
     const isPageScanned = classification.pageTypes[pageNum - 1] === 'scanned';
     const pdfPage = await pdf.getPage(pageNum);
     const extraction = await extractPageContent(pdfPage, pageNum, {
-      renderRaster: isPageScanned || Boolean(options.enableOcr)
+      renderRaster: isPageScanned || Boolean(options.enableOcr),
+      // The mode that keeps the PDF as it is needs a picture of every page,
+      // not only of the scanned ones.
+      rasterScale: options.mode === 'exact-fidelity' ? EXACT_PAGE_RASTER_SCALE : undefined
     });
 
     // Page dimension detection
@@ -198,7 +208,8 @@ export async function runPdfConversionPipeline(
       isScanned: isPageScanned,
       rawText: pageRawText,
       rawSpans: pageSpans,
-      warnings: pageWarnings
+      warnings: pageWarnings,
+      pageRaster: extraction.pageRaster
     });
   }
 

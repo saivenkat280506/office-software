@@ -229,6 +229,21 @@ export async function convertPdfToWord(
     return runPdfConversionPipeline(file, fileName, options, onProgress);
   }
 
+  // "Extract the text" rebuilds the document from the PDF's own structure, so
+  // the headings, paragraphs, lists and tables arrive as real editable blocks
+  // instead of the flattened paragraphs the document engine produces.
+  let extractedText: ConvertedPdfDocument | null = null;
+  if (options.mode === 'extract-text') {
+    report(onProgress, 'extracting', 'Extracting the text and its structure', 35, 'Reading headings, paragraphs, lists and tables from the PDF...');
+    extractedText = await runPdfConversionPipeline(file, fileName, options, onProgress);
+    if (extractedText.wordCount > 0 && (extractedText.paragraphCount || 0) > 0) {
+      return extractedText;
+    }
+    // The PDF carries no selectable text (a scan, for instance). The document
+    // engine still recovers some of those, so it gets its turn below.
+    report(onProgress, 'extracting', 'Looking for a text layer', 45, 'This PDF has no selectable text - trying the document engine...');
+  }
+
   report(onProgress, 'validating', 'Validating PDF', 15, 'Initializing high-fidelity PDF to Word converter (pdf2docx)...');
 
   // Strategy 1: Electron IPC (Desktop App)
@@ -300,5 +315,5 @@ export async function convertPdfToWord(
   }
 
   // Strategy 4: Fallback client-side pipeline
-  return runPdfConversionPipeline(file, fileName, options, onProgress);
+  return extractedText ?? await runPdfConversionPipeline(file, fileName, options, onProgress);
 }

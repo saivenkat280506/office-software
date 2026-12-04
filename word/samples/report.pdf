@@ -1,0 +1,91 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 1252 >>
+stream
+0.086 0.263 0.475 rg
+56 742 483 64 re f
+1 1 1 rg
+BT /F2 24 Tf 72 766 Td (Quarterly Engineering Report) Tj ET
+BT /F1 11 Tf 72 792 Td (Platform team - Q3 review) Tj ET
+0 g
+BT /F2 14 Tf 72 700 Td (Summary) Tj ET
+BT /F1 11 Tf 72 682 Td (The release train shipped the document and presentation) Tj ET
+BT /F1 11 Tf 72 668 Td (editors on schedule, with no regressions in the suite.) Tj ET
+0.85 0.87 0.9 rg
+72 594 451 26 re f
+0 g
+72 620 m 523 620 l S
+72 594 m 523 594 l S
+72 568 m 523 568 l S
+72 542 m 523 542 l S
+72 516 m 523 516 l S
+72 516 m 72 620 l S
+250 516 m 250 620 l S
+400 516 m 400 620 l S
+523 516 m 523 620 l S
+BT /F2 10 Tf 80 603 Td (Milestone) Tj ET
+BT /F2 10 Tf 258 603 Td (Owner) Tj ET
+BT /F2 10 Tf 408 603 Td (Status) Tj ET
+BT /F1 10 Tf 80 577 Td (Editor rewrite) Tj ET
+BT /F1 10 Tf 258 577 Td (Core team) Tj ET
+BT /F1 10 Tf 408 577 Td (Shipped) Tj ET
+BT /F1 10 Tf 80 551 Td (Deck import) Tj ET
+BT /F1 10 Tf 258 551 Td (Import team) Tj ET
+BT /F1 10 Tf 408 551 Td (In review) Tj ET
+BT /F1 10 Tf 80 525 Td (PDF export) Tj ET
+BT /F1 10 Tf 258 525 Td (Platform) Tj ET
+BT /F1 10 Tf 408 525 Td (Shipped) Tj ET
+BT /F2 14 Tf 72 496 Td (Next steps) Tj ET
+BT /F1 11 Tf 72 478 Td (Ship the collaboration foundations and the shared template gallery.) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> /Contents 8 0 R >>
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+8 0 obj
+<< /Length 629 >>
+stream
+0.086 0.263 0.475 rg
+56 742 483 64 re f
+1 1 1 rg
+BT /F2 24 Tf 72 766 Td (Appendix) Tj ET
+0 g
+BT /F2 14 Tf 72 700 Td (Measurement) Tj ET
+BT /F1 11 Tf 72 680 Td (Conversion keeps the source text intact: every paragraph of the original) Tj ET
+BT /F1 11 Tf 72 664 Td (document is carried over, including the tables and the page geometry.) Tj ET
+BT /F1 11 Tf 72 648 Td (The second page exists so that multi-page behaviour can be checked.) Tj ET
+BT /F1 11 Tf 72 632 Td (Each page is reproduced with the same fonts, rules and colours as the) Tj ET
+BT /F1 11 Tf 72 616 Td (source, which is what the visual fidelity mode promises.) Tj ET
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000257 00000 n 
+0000001560 00000 n 
+0000001630 00000 n 
+0000001766 00000 n 
+0000001841 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+2520
+%%EOF

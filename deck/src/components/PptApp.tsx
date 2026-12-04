@@ -1171,7 +1171,9 @@ export const PptApp: React.FC<PptAppProps> = ({
   const handleExportPdf = async () => {
     if (slideRef.current) {
       const current = docRef.current;
-      await exportAllSlidesToPdf(slideRef.current, `${current.meta.title}.pdf`);
+      const fileName = `${current.meta.title}.pdf`;
+      const blob = await exportAllSlidesToPdf(slideRef.current, fileName);
+      await saveBlobToFile(blob, fileName, 'PDF Document', '.pdf');
       await markDraftExported(current.meta.id);
       const updated: PresentationDocument = {
         ...current,

@@ -10,6 +10,20 @@ export async function saveBlobToFile(
     (window as any).__LAST_EXPORTED_NAME__ = suggestedName;
   }
 
+  // Desktop app: the main process owns the file system. It asks for the
+  // location with a native dialog and writes the bytes itself.
+  const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : null;
+  if (electronAPI && typeof electronAPI.saveFile === 'function') {
+    try {
+      const data = new Uint8Array(await blob.arrayBuffer());
+      const result = await electronAPI.saveFile({ name: suggestedName, data });
+      if (result && result.saved) return;
+      if (result && result.canceled) return;
+    } catch (err) {
+      console.warn('Native file save failed, falling back to download', err);
+    }
+  }
+
   // Check for native File System Access API
   if ('showSaveFilePicker' in window && !(window as any).__SKIP_FILE_PICKER__) {
     try {
@@ -42,7 +56,11 @@ export async function saveBlobToFile(
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // The download keeps reading from this URL, so it may only be released once
+  // the transfer is done. One second was not enough for a multi-megabyte
+  // export: the download was cut off and the file stayed under a generated
+  // name in the download folder.
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
 export function promptOpenFile(accept: string): Promise<File | null> {

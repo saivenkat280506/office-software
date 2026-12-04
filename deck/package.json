@@ -18,6 +18,7 @@
     "electron:start": "vite build && electron electron/main.cjs",
     "test": "node test/verify-deck.mjs && npx tsx test/test-deck-draft-and-home.mjs",
     "test:e2e": "electron test/qa-dom-suite.mjs",
+    "test:open-pdf": "npm run build && electron test/verify-pptx-open-and-pdf.mjs",
     "dist:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
     "dist:mac:arm64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64",
     "dist:mac:x64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --x64",
@@ -59,6 +60,56 @@
       "public/**/*",
       "package.json"
     ],
+    "fileAssociations": [
+      {
+        "ext": "pptx",
+        "name": "PowerPoint Presentation",
+        "description": "PowerPoint Presentation",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+      },
+      {
+        "ext": "ppt",
+        "name": "PowerPoint 97-2003 Presentation",
+        "description": "PowerPoint 97-2003 Presentation",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.ms-powerpoint"
+      },
+      {
+        "ext": "pptm",
+        "name": "PowerPoint Macro-Enabled Presentation",
+        "description": "PowerPoint Macro-Enabled Presentation",
+        "role": "Editor",
+        "rank": "Default",
+        "mimeType": "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
+      },
+      {
+        "ext": "potx",
+        "name": "PowerPoint Template",
+        "description": "PowerPoint Template",
+        "role": "Editor",
+        "rank": "Default",
+        "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.template"
+      },
+      {
+        "ext": "potm",
+        "name": "PowerPoint Macro-Enabled Template",
+        "description": "PowerPoint Macro-Enabled Template",
+        "role": "Editor",
+        "rank": "Default",
+        "mimeType": "application/vnd.ms-powerpoint.template.macroEnabled.12"
+      },
+      {
+        "ext": "ppsx",
+        "name": "PowerPoint Slide Show",
+        "description": "PowerPoint Slide Show",
+        "role": "Editor",
+        "rank": "Default",
+        "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
+      }
+    ],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "public/AppIcon.icns",
@@ -77,6 +128,32 @@
             "arm64",
             "x64"
           ]
+        }
+      ],
+      "fileAssociations": [
+        {
+          "ext": "odp",
+          "name": "OpenDocument Presentation",
+          "description": "OpenDocument Presentation",
+          "role": "Editor",
+          "rank": "Alternate",
+          "mimeType": "application/vnd.oasis.opendocument.presentation"
+        },
+        {
+          "ext": "gslides",
+          "name": "Google Slides Shortcut",
+          "description": "Google Slides Shortcut",
+          "role": "Editor",
+          "rank": "Alternate",
+          "mimeType": "application/vnd.google-apps.presentation"
+        },
+        {
+          "ext": "pdf",
+          "name": "PDF Document",
+          "description": "PDF Document",
+          "role": "Editor",
+          "rank": "Alternate",
+          "mimeType": "application/pdf"
         }
       ]
     },
@@ -122,6 +199,32 @@
             "x64",
             "arm64"
           ]
+        }
+      ],
+      "fileAssociations": [
+        {
+          "ext": "odp",
+          "name": "OpenDocument Presentation",
+          "description": "OpenDocument Presentation",
+          "role": "Editor",
+          "rank": "Alternate",
+          "mimeType": "application/vnd.oasis.opendocument.presentation"
+        },
+        {
+          "ext": "gslides",
+          "name": "Google Slides Shortcut",
+          "description": "Google Slides Shortcut",
+          "role": "Editor",
+          "rank": "Alternate",
+          "mimeType": "application/vnd.google-apps.presentation"
+        },
+        {
+          "ext": "pdf",
+          "name": "PDF Document",
+          "description": "PDF Document",
+          "role": "Editor",
+          "rank": "Alternate",
+          "mimeType": "application/pdf"
         }
       ]
     }

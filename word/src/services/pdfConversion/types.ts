@@ -3,7 +3,16 @@
  * Core Types & Intermediate Representation (IR)
  */
 
-export type PdfConversionMode = 'editable-flow' | 'exact-fidelity';
+/**
+ * How a PDF becomes a Word document.
+ *
+ * - 'editable-flow'  the document engine (pdf2docx) rebuilds the file; tables
+ *                    and typography survive, headings arrive as formatted text.
+ * - 'extract-text'   the text is read from the PDF and rebuilt as tidy blocks:
+ *                    real headings, paragraphs, lists and editable tables.
+ * - 'exact-fidelity' every page is reproduced exactly as the PDF draws it.
+ */
+export type PdfConversionMode = 'editable-flow' | 'extract-text' | 'exact-fidelity';
 
 export interface Rect {
   x: number;
@@ -118,6 +127,13 @@ export interface PdfShape {
   lineWidth: number;
 }
 
+export interface PdfPageRaster {
+  /** The whole page drawn as a PNG. */
+  dataUrl: string;
+  widthPx: number;
+  heightPx: number;
+}
+
 export interface PdfPageIR {
   pageNumber: number;
   widthPt: number;
@@ -131,6 +147,8 @@ export interface PdfPageIR {
   rawText: string;
   rawSpans?: PdfSpan[];
   warnings: string[];
+  /** A picture of the complete page - the basis of the "exactly as the PDF" mode. */
+  pageRaster?: PdfPageRaster;
 }
 
 export interface PdfDocumentIR {

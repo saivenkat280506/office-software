@@ -1,4 +1,5 @@
 const { app, BrowserWindow, ipcMain } = require('electron');
+const { registerSaveFileHandler } = require('./save-file.cjs');
 const path = require('path');
 const fs = require('fs');
 
@@ -246,6 +247,8 @@ ipcMain.on('window-force-close', () => {
 ipcMain.handle('window-is-maximized', () => {
   return mainWindow ? mainWindow.isMaximized() : false;
 });
+
+registerSaveFileHandler(ipcMain, () => mainWindow);
 
 ipcMain.handle('get-opened-file', () => {
   const target = fileToOpen || findFileInArgs();

@@ -20,11 +20,17 @@ import {
   LineRuleType,
   HorizontalPositionRelativeFrom,
   VerticalPositionRelativeFrom,
-  TextWrappingType
+  TextWrappingType,
+  Header,
+  Footer,
+  PageNumber,
+  TabStopType,
+  Tab,
+  LevelFormat
 } from 'docx';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
-import { WordDocument, WordPageSettings } from '../types/document';
+import { WordDocument, WordPageSettings, WordHeaderFooter } from '../types/document';
 
 const PX_PER_INCH = 96;
 const TWIPS_PER_PX = 1440 / PX_PER_INCH; // 15
@@ -36,6 +42,8 @@ export interface ImportedDocx {
   title: string;
   wordCount: number;
   settings: WordPageSettings;
+  header?: WordHeaderFooter;
+  footer?: WordHeaderFooter;
 }
 
 const DEFAULT_WORD_PAGE_SETTINGS: WordPageSettings = {
@@ -137,6 +145,11 @@ function firstFontFamily(familyCss: string | undefined | null): string | undefin
  */
 function appendExactPageChildren(el: Element, children: (Paragraph | Table)[]): void {
   const pageWAttr = parseFloat(el.getAttribute('data-page-w') || '') || 0;
+  // A page that was reproduced from a picture already shows its text in the
+  // image. The text layer is still written into the document, but as hidden
+  // text: the file keeps the words (they can be found and copied) while the
+  // picture stays the only thing that is printed.
+  const hasPagePicture = el.getAttribute('data-page-raster') === '1';
 
   Array.from(el.children).forEach((child) => {
     const tag = child.tagName.toLowerCase();
@@ -271,7 +284,8 @@ function appendExactPageChildren(el: Element, children: (Paragraph | Table)[]): 
               new TextRun({
                 text: ' '.repeat(n),
                 size: Math.round(lastSizePx * 1.5),
-                ...(lastFont ? { font: lastFont } : {})
+                ...(lastFont ? { font: lastFont } : {}),
+                ...(hasPagePicture ? { vanish: true } : {})
               })
             );
           }
@@ -292,7 +306,8 @@ function appendExactPageChildren(el: Element, children: (Paragraph | Table)[]): 
             ...(family ? { font: family } : {}),
             ...(bold ? { bold: true } : {}),
             ...(italic ? { italics: true } : {}),
-            ...(colorHex ? { color: colorHex } : {})
+            ...(colorHex ? { color: colorHex } : {}),
+            ...(hasPagePicture ? { vanish: true } : {})
           })
         );
         lastSizePx = sizePx;
@@ -769,6 +784,9 @@ function convertElementToDocxBlocks(el: HTMLElement, parentContext: BlockContext
         alignment: align,
         keepNext: true,
         keepLines: true,
+        // A heading that sits on a coloured band keeps that band as its
+        // shading, so light text stays readable in the exported document.
+        shading: parentContext.shading,
         spacing: defaultSpacings[levelNum] || { before: 200, after: 100 },
         children: runs.length > 0 ? runs : [new TextRun({ text: el.textContent || '' })]
       })
@@ -777,16 +795,32 @@ function convertElementToDocxBlocks(el: HTMLElement, parentContext: BlockContext
 
   // Unordered / Ordered Lists
   if (tagName === 'ul' || tagName === 'ol') {
-    const listParagraphs: Paragraph[] = [];
+    const listParagraphs: (Paragraph | Table)[] = [];
+    const ordered = tagName === 'ol';
     Array.from(el.children).forEach((li) => {
-      const runs = parseInlineRuns(li);
+      // Nested lists are emitted separately below; without removing them first
+      // their text would also appear in the parent item.
+      const ownContent = li.cloneNode(true) as HTMLElement;
+      Array.from(ownContent.children).forEach(child => {
+        if (/^(ul|ol)$/i.test(child.tagName)) child.remove();
+      });
+      const runs = parseInlineRuns(ownContent);
       listParagraphs.push(
         new Paragraph({
           children: runs.length > 0 ? runs : [new TextRun({ text: li.textContent || '' })],
-          bullet: tagName === 'ul' ? { level: 0 } : undefined,
+          ...(ordered
+            ? { numbering: { reference: LIST_DECIMAL_REFERENCE, level: 0 } }
+            : { bullet: { level: 0 } }),
           spacing: { after: 80 }
         })
       );
+      // A nested list inside an item is still part of the document; keep its
+      // text instead of dropping it with the wrapper element.
+      Array.from(li.children).forEach(child => {
+        if (/^(ul|ol)$/i.test(child.tagName)) {
+          listParagraphs.push(...convertElementToDocxBlocks(child as HTMLElement, parentContext));
+        }
+      });
     });
     return listParagraphs;
   }
@@ -899,6 +933,66 @@ function convertElementToDocxBlocks(el: HTMLElement, parentContext: BlockContext
   ];
 }
 
+const LIST_DECIMAL_REFERENCE = 'office-decimal-list';
+
+/**
+ * Rebuilds the header/footer the canvas shows into real Word header/footer
+ * parts. Before this the export silently dropped both, so opening a saved file
+ * in Word lost the header and footer that were still visible in our editor.
+ */
+function buildHeaderFooterParagraphs(
+  hf: WordHeaderFooter | undefined,
+  printableWidthTwips: number
+): Paragraph[] {
+  if (!hf) return [];
+  const text = hf.text || '';
+  if (!text && !hf.showPageNumber) return [];
+
+  const pageNumberRuns = (): TextRun[] => hf.showPageNumber
+    ? [new TextRun({ children: [PageNumber.CURRENT] })]
+    : [];
+
+  if (hf.align === 'split') {
+    const parts = text.split('|');
+    const left = (parts[0] || '').trim();
+    const middle = (parts[1] || '').trim();
+    const right = (parts[2] || '').trim();
+    const children: TextRun[] = [];
+    if (left) children.push(new TextRun({ text: left }));
+    children.push(new TextRun({ children: [new Tab()] }));
+    if (middle) children.push(new TextRun({ text: middle }));
+    children.push(new TextRun({ children: [new Tab()] }));
+    if (right) children.push(new TextRun({ text: right }));
+    if (hf.showPageNumber) {
+      if (right) children.push(new TextRun({ text: ' ' }));
+      children.push(...pageNumberRuns());
+    }
+    return [
+      new Paragraph({
+        tabStops: [
+          { type: TabStopType.CENTER, position: Math.round(printableWidthTwips / 2) },
+          { type: TabStopType.RIGHT, position: Math.max(1, Math.round(printableWidthTwips) - 20) }
+        ],
+        children
+      })
+    ];
+  }
+
+  const children: TextRun[] = [];
+  if (text) children.push(new TextRun({ text }));
+  if (hf.showPageNumber) {
+    if (text) children.push(new TextRun({ text: ' ' }));
+    children.push(...pageNumberRuns());
+  }
+  if (children.length === 0) return [];
+  const alignment = hf.align === 'center'
+    ? AlignmentType.CENTER
+    : hf.align === 'right'
+      ? AlignmentType.RIGHT
+      : AlignmentType.LEFT;
+  return [new Paragraph({ alignment, children })];
+}
+
 export async function exportWordToDocx(doc: WordDocument): Promise<Blob> {
   const container = document.createElement('div');
   container.innerHTML = doc.content.html;
@@ -935,8 +1029,31 @@ export async function exportWordToDocx(doc: WordDocument): Promise<Blob> {
   const swap = orientation === 'landscape';
   const finalWidth = swap ? pageHeightTwips : pageWidthTwips;
   const finalHeight = swap ? pageWidthTwips : pageHeightTwips;
+  const marginTwips = hasExactPages
+    ? { top: 0, bottom: 0, left: 0, right: 0 }
+    : {
+        top: Math.round(doc.content.settings.margins.top * 1440), // 1 inch = 1440 twips
+        bottom: Math.round(doc.content.settings.margins.bottom * 1440),
+        left: Math.round(doc.content.settings.margins.left * 1440),
+        right: Math.round(doc.content.settings.margins.right * 1440)
+      };
+  const printableWidthTwips = Math.max(600, finalWidth - marginTwips.left - marginTwips.right);
+  const headerParagraphs = buildHeaderFooterParagraphs(doc.content.header, printableWidthTwips);
+  const footerParagraphs = buildHeaderFooterParagraphs(doc.content.footer, printableWidthTwips);
 
   const docxDocument = new Document({
+    numbering: {
+      config: [
+        {
+          reference: LIST_DECIMAL_REFERENCE,
+          levels: [
+            { level: 0, format: LevelFormat.DECIMAL, text: '%1.', alignment: AlignmentType.LEFT },
+            { level: 1, format: LevelFormat.LOWER_LETTER, text: '%2.', alignment: AlignmentType.LEFT },
+            { level: 2, format: LevelFormat.LOWER_ROMAN, text: '%3.', alignment: AlignmentType.LEFT }
+          ]
+        }
+      ]
+    },
     sections: [
       {
         properties: {
@@ -946,16 +1063,15 @@ export async function exportWordToDocx(doc: WordDocument): Promise<Blob> {
               height: finalHeight,
               orientation: orientation === 'landscape' ? 'landscape' : 'portrait'
             },
-            margin: hasExactPages
-              ? { top: 0, bottom: 0, left: 0, right: 0 }
-              : {
-                  top: doc.content.settings.margins.top * 1440, // 1 inch = 1440 twips
-                  bottom: doc.content.settings.margins.bottom * 1440,
-                  left: doc.content.settings.margins.left * 1440,
-                  right: doc.content.settings.margins.right * 1440
-                }
+            margin: marginTwips
           }
         },
+        ...(headerParagraphs.length > 0
+          ? { headers: { default: new Header({ children: headerParagraphs }) } }
+          : {}),
+        ...(footerParagraphs.length > 0
+          ? { footers: { default: new Footer({ children: footerParagraphs }) } }
+          : {}),
         children
       }
     ]
@@ -964,52 +1080,409 @@ export async function exportWordToDocx(doc: WordDocument): Promise<Blob> {
   return await Packer.toBlob(docxDocument);
 }
 
-type DocxStyleInfo = { name: string; sizePt?: number; color?: string };
+interface DocxRunStyle {
+  font?: string;
+  sizePt?: number;
+  color?: string;
+  bold?: boolean;
+  italic?: boolean;
+}
+
+interface DocxStyleInfo extends DocxRunStyle {
+  name: string;
+  basedOn?: string;
+}
+
+const DOCX_DEFAULT_STYLE_KEY = '__docDefaults__';
+
+function parseDocxThemeFonts(themeXml: string | undefined | null): { major?: string; minor?: string } {
+  const read = (name: 'majorFont' | 'minorFont'): string | undefined => {
+    const match = themeXml?.match(
+      new RegExp(`<a:${name}\\b[\\s\\S]*?<a:latin\\b[^>]*typeface\\s*=\\s*"([^"]+)"`, 'i')
+    );
+    const typeface = match?.[1];
+    return typeface && !typeface.startsWith('+') ? typeface : undefined;
+  };
+  return { major: read('majorFont'), minor: read('minorFont') };
+}
 
 /**
- * Reads the heading and Title sizes a document defines in word/styles.xml.
- * Without this the canvas falls back to its own generic heading sizes, so a
- * document whose Heading 1 is 14pt would render at the canvas default instead of
- * the size the author chose.
+ * Resolves the theme colour aliases a document uses instead of literal RGB
+ * (`w:themeColor="accent1"`, `text1`, `background1`, ...).
  */
-function parseDocxStyles(stylesXml: string | undefined | null): Map<string, DocxStyleInfo> {
+function parseDocxThemeColors(themeXml: string | undefined | null): Record<string, string> {
+  const colors: Record<string, string> = {};
+  if (!themeXml) return colors;
+  const scheme = themeXml.match(/<a:clrScheme\b[\s\S]*?<\/a:clrScheme>/i)?.[0] || '';
+  const slotRegex = /<a:(dk1|lt1|dk2|lt2|accent[1-6]|hlink|folHlink)\b[^>]*>([\s\S]*?)<\/a:\1>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = slotRegex.exec(scheme)) !== null) {
+    const slot = match[2];
+    const srgb = slot.match(/<a:srgbClr\b[^>]*val\s*=\s*"([0-9A-Fa-f]{6})"/i)?.[1];
+    const sys = slot.match(/<a:sysClr\b[^>]*lastClr\s*=\s*"([0-9A-Fa-f]{6})"/i)?.[1];
+    const value = srgb || sys;
+    if (value) colors[match[1]] = `#${value.toUpperCase()}`;
+  }
+  const alias: Record<string, string> = {
+    dark1: 'dk1', light1: 'lt1', dark2: 'dk2', light2: 'lt2',
+    text1: 'dk1', background1: 'lt1', text2: 'dk2', background2: 'lt2',
+    hyperlink: 'hlink', followedhyperlink: 'folHlink'
+  };
+  Object.entries(alias).forEach(([from, to]) => {
+    if (colors[to]) colors[from] = colors[to];
+  });
+  return colors;
+}
+
+/**
+ * Reads the run properties a `<w:rPr>` block (or a style definition) carries.
+ *
+ * Word rarely stores a literal typeface: a normal document says
+ * `w:asciiTheme="minorHAnsi"` and the real family lives in the package's theme.
+ * Resolving that alias keeps the source document's body font instead of falling
+ * back to the editor default.
+ */
+function parseDocxRunProps(
+  block: string,
+  themeFonts?: { major?: string; minor?: string },
+  themeColors?: Record<string, string>
+): DocxRunStyle {
+  const style: DocxRunStyle = {};
+  const fontMatch = block.match(/<w:rFonts\b[^>]*w:ascii\s*=\s*"([^"]+)"/i)
+    || block.match(/<w:rFonts\b[^>]*w:hAnsi\s*=\s*"([^"]+)"/i);
+  if (fontMatch) {
+    style.font = fontMatch[1];
+  } else {
+    const themeMatch = block.match(/<w:rFonts\b[^>]*w:(?:asciiTheme|hAnsiTheme)\s*=\s*"([^"]+)"/i);
+    if (themeMatch) {
+      const alias = themeMatch[1].toLowerCase();
+      if (alias.startsWith('major')) style.font = themeFonts?.major;
+      else if (alias.startsWith('minor')) style.font = themeFonts?.minor;
+    }
+  }
+  const sizeMatch = block.match(/<w:sz\b[^>]*w:val\s*=\s*"(\d+)"/i);
+  if (sizeMatch) style.sizePt = Number(sizeMatch[1]) / 2;
+  const colorMatch = block.match(/<w:color\b[^>]*w:val\s*=\s*"([0-9A-Fa-f]{6})"/i);
+  if (colorMatch) {
+    style.color = `#${colorMatch[1]}`;
+  } else {
+    const themeColor = block.match(/<w:color\b[^>]*w:themeColor\s*=\s*"([^"]+)"/i)?.[1]?.toLowerCase();
+    if (themeColor && themeColors?.[themeColor]) style.color = themeColors[themeColor];
+  }
+  const boldMatch = block.match(/<w:b\b([^>]*)>/i);
+  if (boldMatch) style.bold = !/w:val\s*=\s*"(?:0|false|off)"/i.test(boldMatch[1]);
+  const italicMatch = block.match(/<w:i\b([^>]*)>/i);
+  if (italicMatch) style.italic = !/w:val\s*=\s*"(?:0|false|off)"/i.test(italicMatch[1]);
+  return style;
+}
+
+/**
+ * Reads the styles a document defines in word/styles.xml.
+ *
+ * Mammoth only reproduces structure (headings, lists, emphasis). The body font,
+ * body size, and the colour/size of custom paragraph styles are dropped, so a
+ * Word document authored in Georgia 11pt opened in the canvas with the editor's
+ * default font. These values are read here and applied to the imported blocks.
+ *
+ * `basedOn` chains are resolved (a custom style may inherit from Normal, which
+ * may inherit from the document defaults), and `w:docDefaults` is kept under a
+ * sentinel key so unstyled paragraphs still get the source document's body text.
+ */
+function parseDocxStyles(
+  stylesXml: string | undefined | null,
+  themeFonts?: { major?: string; minor?: string },
+  themeColors?: Record<string, string>
+): Map<string, DocxStyleInfo> {
   const styles = new Map<string, DocxStyleInfo>();
   if (!stylesXml) return styles;
 
+  const defaultProps = (() => {
+    const defaultsBlock = stylesXml.match(/<w:docDefaults\b[\s\S]*?<\/w:docDefaults>/i)?.[0] || '';
+    const rPrDefault = defaultsBlock.match(/<w:rPrDefault\b[^>]*>([\s\S]*?)<\/w:rPrDefault>/i)?.[1] || '';
+    return parseDocxRunProps(rPrDefault, themeFonts, themeColors);
+  })();
+  styles.set(DOCX_DEFAULT_STYLE_KEY, { name: 'defaults', ...defaultProps });
+
   const blocks = stylesXml.match(/<w:style\b[\s\S]*?<\/w:style>/g) || [];
-  const raw = new Map<string, { name: string; sizePt?: number; color?: string; basedOn?: string }>();
+  const raw = new Map<string, DocxStyleInfo>();
 
   blocks.forEach(block => {
-    const idMatch = block.match(/<w:style\b[^>]*w:styleId="([^"]+)"/);
+    const idMatch = block.match(/<w:style\b[^>]*w:styleId\s*=\s*"([^"]+)"/);
     if (!idMatch) return;
     const id = idMatch[1];
-    const nameMatch = block.match(/<w:name\s+[^>]*w:val="([^"]+)"/);
-    const sizeMatch = block.match(/<w:sz\s+[^>]*w:val="(\d+)"/);
-    const colorMatch = block.match(/<w:color\s+[^>]*w:val="([0-9A-Fa-f]{6})"/);
-    const basedOnMatch = block.match(/<w:basedOn\s+[^>]*w:val="([^"]+)"/);
+    const nameMatch = block.match(/<w:name\s+[^>]*w:val\s*=\s*"([^"]+)"/);
+    const basedOnMatch = block.match(/<w:basedOn\s+[^>]*w:val\s*=\s*"([^"]+)"/);
+    // Only the style's own <w:rPr>, not nested table/paragraph conditional blocks.
+    const rPrMatch = block.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/i);
     raw.set(id, {
       name: nameMatch ? nameMatch[1].trim().toLowerCase() : id.toLowerCase(),
-      sizePt: sizeMatch ? Number(sizeMatch[1]) / 2 : undefined,
-      color: colorMatch ? `#${colorMatch[1]}` : undefined,
       basedOn: basedOnMatch ? basedOnMatch[1] : undefined,
+      ...(rPrMatch ? parseDocxRunProps(rPrMatch[1], themeFonts, themeColors) : {})
     });
   });
 
-  // Resolve a single level of basedOn inheritance (Word's built-in headings inherit
-  // their size from the "Normal" style or from the theme defaults).
-  raw.forEach((info, id) => {
-    const style: DocxStyleInfo = { name: info.name };
-    if (info.sizePt !== undefined) {
-      style.sizePt = info.sizePt;
-    } else if (info.basedOn) {
-      const parent = raw.get(info.basedOn);
-      if (parent?.sizePt !== undefined) style.sizePt = parent.sizePt;
-    }
-    if (info.color !== undefined) style.color = info.color;
-    styles.set(id, style);
+  const resolve = (id: string, seen = new Set<string>()): DocxStyleInfo | undefined => {
+    if (seen.has(id)) return undefined;
+    seen.add(id);
+    const own = raw.get(id);
+    if (!own) return undefined;
+    const parent = own.basedOn ? resolve(own.basedOn, seen) : styles.get(DOCX_DEFAULT_STYLE_KEY);
+    const merged: DocxStyleInfo = { name: own.name };
+    const source = [styles.get(DOCX_DEFAULT_STYLE_KEY), parent, own];
+    source.forEach(entry => {
+      if (!entry) return;
+      if (entry.font !== undefined) merged.font = entry.font;
+      if (entry.sizePt !== undefined) merged.sizePt = entry.sizePt;
+      if (entry.color !== undefined) merged.color = entry.color;
+      if (entry.bold !== undefined) merged.bold = entry.bold;
+      if (entry.italic !== undefined) merged.italic = entry.italic;
+    });
+    return merged;
+  };
+
+  raw.forEach((_info, id) => {
+    const resolved = resolve(id);
+    if (resolved) styles.set(id, resolved);
   });
 
   return styles;
+}
+
+interface ParsedDocxHeaderFooter {
+  text: string;
+  showPageNumber: boolean;
+  align: 'left' | 'center' | 'right' | 'split';
+}
+
+interface DocxTableStyle {
+  widthPercent?: number;
+  borderColor?: string;
+  cells: Array<Array<{ shading?: string; widthPercent?: number }>>;
+}
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&amp;/g, '&');
+}
+
+function xmlAttribute(tag: string, name: string): string {
+  const match = tag.match(new RegExp(`${name.replace(':', '\\:')}\\s*=\\s*"([^"]*)"`, 'i'));
+  return match ? decodeXmlEntities(match[1]) : '';
+}
+
+function resolveDocxPartPath(target: string): string {
+  if (!target) return '';
+  const base = 'word';
+  const parts = `${base}/${target}`.split('/');
+  const result: string[] = [];
+  parts.forEach(part => {
+    if (!part || part === '.') return;
+    if (part === '..') result.pop();
+    else result.push(part);
+  });
+  return result.join('/');
+}
+
+/**
+ * Reads one header/footer part. Word stores these as ordinary WordprocessingML
+ * bodies; the canvas model only has one line of text plus a page-number switch,
+ * so paragraphs are joined with " | " (the model's split alignment renders the
+ * three columns) and PAGE/NUMPAGES fields become `showPageNumber`.
+ *
+ * The cached result of a page field ("1", "2", ...) is deliberately dropped:
+ * keeping it would print "Page 1 1" because the canvas draws the live number too.
+ */
+function parseDocxHeaderFooterPart(xml: string): ParsedDocxHeaderFooter {
+  let showPageNumber = false;
+
+  // A simple field (<w:fldSimple>) carries its instruction as an attribute and
+  // its cached result as child runs. Drop the whole element for page fields.
+  let working = xml.replace(/<w:fldSimple\b[^>]*w:instr\s*=\s*"([^"]*)"[^>]*>[\s\S]*?<\/w:fldSimple>/gi, (_match, instr) => {
+    if (/\b(?:PAGE|NUMPAGES)\b/i.test(instr)) showPageNumber = true;
+    return '';
+  });
+
+  const paragraphs = working.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
+  const rendered: Array<{ text: string; align: 'left' | 'center' | 'right' }> = [];
+
+  paragraphs.forEach(paragraphXml => {
+    const pPr = paragraphXml.match(/<w:pPr\b[^>]*>([\s\S]*?)<\/w:pPr>/i)?.[1] || '';
+    const jc = pPr.match(/<w:jc\b[^>]*w:val\s*=\s*"([^"]+)"/i)?.[1]?.toLowerCase() || '';
+    const align: 'left' | 'center' | 'right' = jc === 'center'
+      ? 'center'
+      : jc === 'right' || jc === 'end'
+        ? 'right'
+        : 'left';
+
+    let text = '';
+    let suppressCachedField = false;
+    const runs = paragraphXml.match(/<w:r\b[\s\S]*?<\/w:r>/g) || [];
+    runs.forEach(run => {
+      const instr = run.match(/<w:instrText\b[^>]*>([\s\S]*?)<\/w:instrText>/i)?.[1] || '';
+      if (instr && /\b(?:PAGE|NUMPAGES)\b/i.test(instr)) showPageNumber = true;
+
+      const fieldType = run.match(/<w:fldChar\b[^>]*w:fldCharType\s*=\s*"([^"]+)"/i)?.[1];
+      if (fieldType === 'begin') {
+        suppressCachedField = false;
+        return;
+      }
+      if (fieldType === 'separate') {
+        suppressCachedField = true;
+        return;
+      }
+      if (fieldType === 'end') {
+        suppressCachedField = false;
+        return;
+      }
+      if (suppressCachedField) return;
+
+      const tokens = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/?>|<w:br\b[^>]*\/?>/gi;
+      let token: RegExpExecArray | null;
+      while ((token = tokens.exec(run)) !== null) {
+        if (token[1] !== undefined) text += decodeXmlEntities(token[1]);
+        else if (/^<w:tab/i.test(token[0])) text += '\t';
+        else text += '\n';
+      }
+    });
+
+    text = text.replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').trim();
+    if (text || /\b(?:PAGE|NUMPAGES)\b/i.test(pPr)) {
+      rendered.push({ text, align });
+    }
+  });
+
+  const nonEmpty = rendered.filter(entry => entry.text);
+  if (nonEmpty.length === 0) {
+    if (!showPageNumber) return { text: '', showPageNumber: false, align: 'left' };
+    const align = rendered[0]?.align || 'center';
+    return { text: '', showPageNumber: true, align };
+  }
+
+  if (nonEmpty.length === 1) {
+    return { text: nonEmpty[0].text, showPageNumber, align: nonEmpty[0].align };
+  }
+
+  // Multiple paragraphs: the canvas model has one line. Keep the author's
+  // column intent (left / centre / right) through its split alignment.
+  return {
+    text: nonEmpty.map(entry => entry.text).join(' | '),
+    showPageNumber,
+    align: 'split'
+  };
+}
+
+async function parseDocxHeaderFooter(
+  zip: JSZip,
+  documentXml: string
+): Promise<{ header?: ParsedDocxHeaderFooter; footer?: ParsedDocxHeaderFooter }> {
+  const relsXml = await zip.file('word/_rels/document.xml.rels')?.async('text');
+  const rels = new Map<string, string>();
+  if (relsXml) {
+    const relationshipRegex = /<Relationship\b[^>]*\/?>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = relationshipRegex.exec(relsXml)) !== null) {
+      const id = xmlAttribute(match[0], 'Id');
+      const target = xmlAttribute(match[0], 'Target');
+      if (id && target) rels.set(id, resolveDocxPartPath(target));
+    }
+  }
+
+  // A document may have several sections. The last sectPr is the effective one
+  // for a normal document, which is also what parseDocxPageSettings uses.
+  const sections = Array.from(documentXml.matchAll(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/gi));
+  const sectionXml = sections.at(-1)?.[0] || documentXml;
+
+  const pickPart = async (kind: 'header' | 'footer'): Promise<ParsedDocxHeaderFooter | undefined> => {
+    const refs: Array<{ type: string; id: string }> = [];
+    const referenceRegex = new RegExp(`<w:${kind}Reference\\b[^>]*\\/?>`, 'gi');
+    let match: RegExpExecArray | null;
+    while ((match = referenceRegex.exec(sectionXml)) !== null) {
+      refs.push({ type: xmlAttribute(match[0], 'w:type') || 'default', id: xmlAttribute(match[0], 'r:id') });
+    }
+    if (refs.length === 0) return undefined;
+    const chosen = refs.find(ref => ref.type === 'default') || refs.find(ref => ref.type === 'first') || refs[0];
+    const partPath = rels.get(chosen.id);
+    if (!partPath) return undefined;
+    const partXml = await zip.file(partPath)?.async('text');
+    if (!partXml) return undefined;
+    const parsed = parseDocxHeaderFooterPart(partXml);
+    return parsed.text || parsed.showPageNumber ? parsed : undefined;
+  };
+
+  return {
+    header: await pickPart('header'),
+    footer: await pickPart('footer')
+  };
+}
+
+/**
+ * Reads table-level formatting Mammoth drops: cell shading, column widths, and
+ * the table border colour. Cells are returned in document order; merged cells
+ * are skipped entirely because the HTML cell count no longer matches the XML.
+ */
+function parseDocxTableStyles(documentXml: string): DocxTableStyle[] {
+  const tables: DocxTableStyle[] = [];
+  const tableBlocks = documentXml.match(/<w:tbl\b[\s\S]*?<\/w:tbl>/g) || [];
+
+  tableBlocks.forEach(tableXml => {
+    const tblPr = tableXml.match(/<w:tblPr\b[^>]*>([\s\S]*?)<\/w:tblPr>/i)?.[1] || '';
+    const widthMatch = tblPr.match(/<w:tblW\b[^>]*w:w\s*=\s*"(\d+)"[^>]*w:type\s*=\s*"([^"]+)"/i)
+      || tblPr.match(/<w:tblW\b[^>]*w:type\s*=\s*"([^"]+)"[^>]*w:w\s*=\s*"(\d+)"/i);
+    let tableWidthTwips: number | undefined;
+    let widthPercent: number | undefined;
+    if (widthMatch) {
+      const first = widthMatch[1];
+      const second = widthMatch[2];
+      const numeric = Number(/^\d+$/.test(first) ? first : second);
+      const type = (/^\d+$/.test(first) ? second : first).toLowerCase();
+      if (Number.isFinite(numeric) && numeric > 0) {
+        if (type === 'pct') widthPercent = Math.min(100, numeric / 50);
+        else if (type === 'dxa') tableWidthTwips = numeric;
+      }
+    }
+
+    const borderColor = tblPr.match(/<w:(?:top|left|bottom|right|insideH|insideV)\b[^>]*w:color\s*=\s*"([0-9A-Fa-f]{6})"/i)?.[1];
+    const merged = /<w:gridSpan\b|<w:vMerge\b|<w:hMerge\b/i.test(tableXml);
+    const rows: Array<Array<{ shading?: string; widthPercent?: number }>> = [];
+
+    const rowBlocks = tableXml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
+    rowBlocks.forEach(rowXml => {
+      const cells: Array<{ shading?: string; widthPercent?: number }> = [];
+      const cellBlocks = rowXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || [];
+      cellBlocks.forEach(cellXml => {
+        const tcPr = cellXml.match(/<w:tcPr\b[^>]*>([\s\S]*?)<\/w:tcPr>/i)?.[1] || '';
+        const fill = tcPr.match(/<w:shd\b[^>]*w:fill\s*=\s*"([0-9A-Fa-f]{6})"/i)?.[1];
+        const cellWidth = tcPr.match(/<w:tcW\b[^>]*w:w\s*=\s*"(\d+)"[^>]*w:type\s*=\s*"([^"]+)"/i)
+          || tcPr.match(/<w:tcW\b[^>]*w:type\s*=\s*"([^"]+)"[^>]*w:w\s*=\s*"(\d+)"/i);
+        let width: number | undefined;
+        if (cellWidth) {
+          const first = cellWidth[1];
+          const second = cellWidth[2];
+          const numeric = Number(/^\d+$/.test(first) ? first : second);
+          const type = (/^\d+$/.test(first) ? second : first).toLowerCase();
+          if (type === 'pct') width = Math.min(100, numeric / 50);
+          else if (type === 'dxa' && tableWidthTwips && tableWidthTwips > 0) {
+            width = Math.min(100, (numeric / tableWidthTwips) * 100);
+          }
+        }
+        cells.push({
+          shading: fill && fill.toLowerCase() !== 'auto' ? `#${fill}` : undefined,
+          widthPercent: width
+        });
+      });
+      rows.push(cells);
+    });
+
+    tables.push({ widthPercent, borderColor, cells: merged ? [] : rows });
+  });
+
+  return tables;
 }
 
 export async function importDocxFile(file: File): Promise<ImportedDocx> {
@@ -1018,16 +1491,26 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
 
   // 1. Extract raw OpenXML paragraph alignments and page breaks from word/document.xml
   const paragraphAlignments: Array<{ textSnippet: string; align: 'center' | 'right' | 'justify' | 'left' }> = [];
-  // Headings and the Title style, with the size the document itself defines.
-  const paragraphStyles: Array<{ textSnippet: string; name: string; sizePt?: number; color?: string }> = [];
+  // Headings, the Title style, and the document's own body/paragraph styles.
+  const paragraphStyles: Array<{ textSnippet: string; name: string } & DocxRunStyle> = [];
   const breakSnippets: string[] = [];
+  let header: ParsedDocxHeaderFooter | undefined;
+  let footer: ParsedDocxHeaderFooter | undefined;
+  let tableStyles: DocxTableStyle[] = [];
   try {
     const zip = await JSZip.loadAsync(arrayBuffer);
     const docXmlStr = await zip.file('word/document.xml')?.async('text');
     if (docXmlStr) {
       settings = parseDocxPageSettings(docXmlStr);
+      tableStyles = parseDocxTableStyles(docXmlStr);
+      ({ header, footer } = await parseDocxHeaderFooter(zip, docXmlStr));
       const stylesXml = await zip.file('word/styles.xml')?.async('text');
-      const docxStyles = parseDocxStyles(stylesXml);
+      const themeXml = await zip.file('word/theme/theme1.xml')?.async('text');
+      const docxThemeFonts = parseDocxThemeFonts(themeXml);
+      const docxThemeColors = parseDocxThemeColors(themeXml);
+      const docxStyles = parseDocxStyles(stylesXml, docxThemeFonts, docxThemeColors);
+      const defaults = docxStyles.get(DOCX_DEFAULT_STYLE_KEY);
+      const normalStyle = docxStyles.get('Normal') || defaults;
       const pMatches = docXmlStr.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
       for (const pXml of pMatches) {
         const jcMatch = pXml.match(/<w:jc\s+[^>]*w:val="([^"]+)"/);
@@ -1046,13 +1529,27 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
             align
           });
 
-          // Carry the document's own heading/Title formatting.
+          // Resolve the paragraph style and the paragraph's own run formatting,
+          // so the body font/size/colour survive the import instead of falling
+          // back to the canvas defaults.
           const pStyleMatch = pXml.match(/<w:pStyle\s+[^>]*w:val="([^"]+)"/);
-          if (pStyleMatch) {
-            const info = docxStyles.get(pStyleMatch[1]);
-            if (info && (info.sizePt !== undefined || /(^|\s)title(\s|$)/i.test(info.name) || /^heading\s*[1-9]$/i.test(info.name))) {
-              paragraphStyles.push({ textSnippet: snippet, name: info.name, sizePt: info.sizePt, color: info.color });
-            }
+          const pPrBlock = pXml.match(/<w:pPr\b[^>]*>([\s\S]*?)<\/w:pPr>/i)?.[1] || '';
+          const pPrRPr = pPrBlock.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/i)?.[1] || '';
+          const firstRunRPr = pXml.match(/<w:r\b[^>]*>[\s\S]*?<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/i)?.[1] || '';
+          const direct = parseDocxRunProps(pPrRPr || firstRunRPr, docxThemeFonts, docxThemeColors);
+          const info = (pStyleMatch ? docxStyles.get(pStyleMatch[1]) : normalStyle) || normalStyle || defaults;
+          if (!info) continue;
+          const merged: { textSnippet: string; name: string } & DocxRunStyle = {
+            textSnippet: snippet,
+            name: info.name,
+            font: direct.font ?? info.font,
+            sizePt: direct.sizePt ?? info.sizePt,
+            color: direct.color ?? info.color,
+            bold: direct.bold ?? info.bold,
+            italic: direct.italic ?? info.italic
+          };
+          if (merged.font || merged.sizePt !== undefined || merged.color || merged.bold || merged.italic) {
+            paragraphStyles.push(merged);
           }
         }
       }
@@ -1143,9 +1640,10 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
           }
         });
 
-        // Restore the document's own heading sizes and the Title style.
+        // Restore the document's own body font, paragraph styles, heading sizes
+        // and the Title style.
         if (paragraphStyles.length > 0) {
-          const styledBlocks = Array.from(container.querySelectorAll('p, h1, h2, h3, h4, h5, h6'));
+          const styledBlocks = Array.from(container.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li'));
           styledBlocks.forEach(el => {
             const rawElText = (el.textContent || '').trim();
             if (!rawElText) return;
@@ -1168,7 +1666,10 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
 
             const styleBits: string[] = [];
             if (match.sizePt) styleBits.push(`font-size: ${match.sizePt}pt;`);
-            if (match.color && !isTitle) styleBits.push(`color: ${match.color};`);
+            if (match.font) styleBits.push(`font-family: '${match.font.replace(/'/g, "\\'")}';`);
+            if (match.color) styleBits.push(`color: ${match.color};`);
+            if (match.bold) styleBits.push('font-weight: 700;');
+            if (match.italic) styleBits.push('font-style: italic;');
             if (styleBits.length > 0) {
               const currentStyle = target.getAttribute('style') || '';
               target.setAttribute('style', `${currentStyle ? currentStyle + '; ' : ''}${styleBits.join(' ')}`);
@@ -1232,6 +1733,38 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
               'style',
               `${cur ? cur + '; ' : ''}border: 1px solid #cbd5e1; padding: 5pt 10pt; vertical-align: top; ${alignStyle}`
             );
+          });
+        });
+
+        // Apply the source table geometry and fills (Mammoth keeps the cells but
+        // drops widths, shading and the original border colour).
+        container.querySelectorAll('table').forEach((tbl, tableIndex) => {
+          const source = tableStyles[tableIndex];
+          if (!source) return;
+          const tableBits: string[] = [];
+          if (source.widthPercent) tableBits.push(`width: ${source.widthPercent.toFixed(2)}%;`);
+          if (source.borderColor) tableBits.push(`border-color: #${source.borderColor};`);
+          if (tableBits.length > 0) {
+            const current = tbl.getAttribute('style') || '';
+            tbl.setAttribute('style', `${current ? current + '; ' : ''}${tableBits.join(' ')}`);
+          }
+
+          const rows = Array.from(tbl.querySelectorAll('tr'));
+          rows.forEach((row, rowIndex) => {
+            const sourceRow = source.cells[rowIndex];
+            if (!sourceRow) return;
+            Array.from(row.children).forEach((cell, cellIndex) => {
+              const sourceCell = sourceRow[cellIndex];
+              if (!sourceCell) return;
+              const bits: string[] = [];
+              if (sourceCell.shading) bits.push(`background-color: ${sourceCell.shading};`);
+              if (sourceCell.widthPercent) bits.push(`width: ${sourceCell.widthPercent.toFixed(2)}%;`);
+              if (source.borderColor) bits.push(`border-color: #${source.borderColor};`);
+              if (bits.length > 0) {
+                const current = cell.getAttribute('style') || '';
+                cell.setAttribute('style', `${current ? current + '; ' : ''}${bits.join(' ')}`);
+              }
+            });
           });
         });
 
@@ -1325,6 +1858,18 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
     rawText,
     title: fileNameWithoutExt,
     wordCount: words,
-    settings
+    settings,
+    header: header ? {
+      enabled: true,
+      text: header.text,
+      showPageNumber: header.showPageNumber,
+      align: header.align
+    } : undefined,
+    footer: footer ? {
+      enabled: true,
+      text: footer.text,
+      showPageNumber: footer.showPageNumber,
+      align: footer.align
+    } : undefined
   };
 }
