@@ -7,11 +7,13 @@ import os
 import shutil
 from typing import Optional
 from fastapi import FastAPI, File, UploadFile, Form, HTTPException, BackgroundTasks
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from .models import ConversionOptions, FidelityReport
-from .pipeline import convert_document
+from .pipeline import convert_document, release_output
 from .queue.job_queue import get_job_queue, JobStatus
 
 app = FastAPI(
@@ -30,6 +32,27 @@ app.add_middleware(
 )
 
 job_queue = get_job_queue()
+
+# Uploads are held in memory (and re-read by the converters), so cap them.
+MAX_UPLOAD_BYTES = int(os.environ.get("CONVERTER_MAX_UPLOAD_MB", "100")) * 1024 * 1024
+
+
+async def read_upload(file: UploadFile) -> bytes:
+    """Reads an upload in chunks, rejecting it with 413 once it exceeds the cap."""
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File is larger than the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @app.get("/health")
@@ -72,7 +95,7 @@ async def convert_file_sync(
     Synchronously converts an uploaded document and returns JSON with fidelity report
     and Base64-encoded DOCX payload.
     """
-    file_bytes = await file.read()
+    file_bytes = await read_upload(file)
     filename = file.filename or "document"
 
     options = ConversionOptions(
@@ -82,16 +105,18 @@ async def convert_file_sync(
         min_fidelity_threshold=min_fidelity_threshold
     )
 
-    result = convert_document(
-        input_source=file_bytes,
-        filename=filename,
-        options=options
+    # Conversion is blocking (subprocesses, OCR): keep the event loop free.
+    result = await run_in_threadpool(
+        convert_document, input_source=file_bytes, filename=filename, options=options
     )
 
     docx_base64 = ""
-    if result.docx_path and os.path.exists(result.docx_path):
-        with open(result.docx_path, "rb") as df:
-            docx_base64 = base64.b64encode(df.read()).decode("utf-8")
+    try:
+        if result.docx_path and os.path.exists(result.docx_path):
+            with open(result.docx_path, "rb") as df:
+                docx_base64 = base64.b64encode(df.read()).decode("utf-8")
+    finally:
+        release_output(result.docx_path)
 
     return {
         "success": result.success,
@@ -111,13 +136,16 @@ async def convert_file_download(
     """
     Synchronously converts and returns the DOCX file directly as a binary attachment.
     """
-    file_bytes = await file.read()
+    file_bytes = await read_upload(file)
     filename = file.filename or "document"
 
     options = ConversionOptions(format_hint=format_hint, password=password)
-    result = convert_document(input_source=file_bytes, filename=filename, options=options)
+    result = await run_in_threadpool(
+        convert_document, input_source=file_bytes, filename=filename, options=options
+    )
 
     if not result.success or not result.docx_path or not os.path.exists(result.docx_path):
+        release_output(result.docx_path)
         raise HTTPException(status_code=422, detail=result.error_message or "Conversion failed")
 
     out_name = f"{os.path.splitext(filename)[0]}.docx"
@@ -125,7 +153,8 @@ async def convert_file_download(
         path=result.docx_path,
         filename=out_name,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={"X-Fidelity-Score": str(result.report.fidelity_score)}
+        headers={"X-Fidelity-Score": str(result.report.fidelity_score)},
+        background=BackgroundTask(release_output, result.docx_path)
     )
 
 
@@ -139,7 +168,7 @@ async def convert_file_async(
     Asynchronously enqueues a conversion job for long-running conversions (OCR/complex PDFs).
     Returns job_id for status polling.
     """
-    file_bytes = await file.read()
+    file_bytes = await read_upload(file)
     filename = file.filename or "document"
 
     options = ConversionOptions(format_hint=format_hint, password=password)

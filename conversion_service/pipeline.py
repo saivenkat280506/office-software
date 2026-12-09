@@ -41,6 +41,39 @@ from .postprocessing.docx_cleanup import postprocess_docx
 from .validation.validator import validate_docx
 
 
+WORK_DIR_PREFIX = "conv_pipe_"
+
+
+def _safe_filename(filename: Optional[str]) -> str:
+    """Reduces a client-supplied name to a bare file name (no directories)."""
+    name = os.path.basename((filename or "").replace("\\", "/").replace("\x00", ""))
+    return name if name not in ("", ".", "..") else "document"
+
+
+def _prune_work_dir(work_dir: str, keep_path: Optional[str]) -> None:
+    """Removes the pipeline's scratch files, keeping only the finished output.
+
+    The work dir used to be left behind on every call. The output may live in
+    it (so callers can read it), so only the other files are removed; a dir
+    with nothing left to keep is deleted entirely.
+    """
+    keep = os.path.abspath(keep_path) if keep_path else None
+    if not (keep and os.path.isfile(keep) and os.path.dirname(keep) == os.path.abspath(work_dir)):
+        shutil.rmtree(work_dir, ignore_errors=True)
+        return
+    for entry in os.listdir(work_dir):
+        full = os.path.join(work_dir, entry)
+        if os.path.abspath(full) == keep:
+            continue
+        if os.path.isdir(full) and not os.path.islink(full):
+            shutil.rmtree(full, ignore_errors=True)
+        else:
+            try:
+                os.remove(full)
+            except OSError:
+                pass
+
+
 class ConversionPipeline:
     """
     Main document conversion pipeline.
@@ -72,7 +105,9 @@ class ConversionPipeline:
         """
         start_time = time.time()
         options = options or ConversionOptions()
-        work_dir = tempfile.mkdtemp(prefix="conv_pipe_")
+        work_dir = tempfile.mkdtemp(prefix=WORK_DIR_PREFIX)
+        # The name comes from an upload or a caller: never let it steer a path.
+        filename = _safe_filename(filename)
         extracted_pdf_assets: Optional[ExtractedPdfAssets] = None
 
         try:
@@ -384,6 +419,16 @@ class ConversionPipeline:
         finally:
             if extracted_pdf_assets:
                 extracted_pdf_assets.cleanup()
+            _prune_work_dir(work_dir, output_docx_path)
+
+
+def release_output(docx_path: Optional[str]) -> None:
+    """Deletes the temp work dir that holds a pipeline-created output file."""
+    if not docx_path:
+        return
+    parent = os.path.dirname(os.path.abspath(docx_path))
+    if os.path.basename(parent).startswith(WORK_DIR_PREFIX):
+        shutil.rmtree(parent, ignore_errors=True)
 
 
 # Global pipeline instance for easy import
