@@ -385,16 +385,19 @@ npm test
 ### Individual Test Suites
 
 ```bash
-# Word: DOCX roundtrip, Markdown parser, PDF layout, ribbon audit, table safety
+# Word: DOCX roundtrip/import, Markdown parser, PDF layout and fidelity,
+# ribbon audit, table safety, native save-error handling
 npm --prefix word test
 
-# Deck: PPTX packaging, theme parity, draft persistence, slide mutations
+# Deck: PPTX packaging, theme parity, draft persistence, native save-error
+# handling, PPTX relationship path resolution
 npm --prefix deck test
 
-# Deck: End-to-end DOM slide interaction suite
+# Deck: End-to-end DOM slide interaction suite (launches Electron)
 npm --prefix deck run test:e2e
 
-# Conversion service: Unit and regression suite
+# Conversion service: unit and regression suite (needs conversion_service/.venv,
+# plus pandoc, libreoffice and tesseract for the full set)
 npm run converter:test
 ```
 
@@ -416,6 +419,17 @@ npm --prefix word run test:open-pdf
 # Both
 npm run test:open-pdf
 ```
+
+### Opening files from the OS (Open With)
+
+The packaged desktop apps register these extensions. "Open With" lists the app
+for `docx`/`doc` (Word) and `pptx`/`ppt` (Deck); the other formats are
+registered as the app's default handler for that type.
+
+| App | Open With | Registered as default | Also on macOS/Linux |
+| --- | --- | --- | --- |
+| Word | `docx`, `doc` | `docm`, `dotx`, `dotm` | `rtf`, `txt`, `gdoc`, `pdf` (Open With) |
+| Deck | `pptx`, `ppt` | `pptm`, `potx`, `potm`, `ppsx` | `odp`, `gslides`, `pdf` (Open With) |
 
 ### PDF to Word: the two options
 
