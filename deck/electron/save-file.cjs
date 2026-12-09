@@ -16,7 +16,7 @@ const { dialog } = require('electron');
 function registerSaveFileHandler(ipcMain, getWindow) {
   ipcMain.handle('save-file', async (_event, payload) => {
     try {
-      const name = (payload && payload.name) || 'export';
+      const name = path.basename(String((payload && payload.name) || 'export'));
       const ext = path.extname(name).toLowerCase();
       const filters = ext === '.pdf'
         ? [{ name: 'PDF Document', extensions: ['pdf'] }]
@@ -24,7 +24,7 @@ function registerSaveFileHandler(ipcMain, getWindow) {
           ? [{ name: 'Microsoft Word Document', extensions: ['docx'] }]
           : ext === '.pptx'
             ? [{ name: 'Microsoft PowerPoint Presentation', extensions: ['pptx'] }]
-            : [{ name: 'File', extensions: [ext.replace('.', '')] || ['*'] }];
+            : [{ name: 'File', extensions: [ext.slice(1) || '*'] }];
 
       const autoDir = process.env.OFFICE_STUDIO_EXPORT_DIR;
       let filePath = null;

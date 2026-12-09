@@ -112,7 +112,8 @@ function notifyFileOpened(filePath) {
 
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
-  const resolved = parseCandidatePath(filePath) || filePath;
+  const resolved = parseCandidatePath(filePath);
+  if (!resolved) return;
   fileToOpen = resolved;
 
   if (mainWindow) {
