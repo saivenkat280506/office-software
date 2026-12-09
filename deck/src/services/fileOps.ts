@@ -15,13 +15,20 @@ export async function saveBlobToFile(
   // location with a native dialog and writes the bytes itself.
   const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : null;
   if (electronAPI && typeof electronAPI.saveFile === 'function') {
+    let result: any = null;
     try {
       const data = new Uint8Array(await blob.arrayBuffer());
-      const result = await electronAPI.saveFile({ name: suggestedName, data });
-      if (result && result.saved) return;
-      if (result && result.canceled) return;
+      result = await electronAPI.saveFile({ name: suggestedName, data });
     } catch (err) {
       console.warn('Native file save failed, falling back to download', err);
+    }
+    if (result && (result.saved || result.canceled)) return;
+    // The main process reported a real write failure (disk full, read-only
+    // folder, ...). Show it instead of opening a second save prompt.
+    if (result && result.error) {
+      const message = `Could not save ${suggestedName}: ${result.error}`;
+      if (typeof window.alert === 'function') window.alert(message);
+      throw new Error(message);
     }
   }
 
