@@ -713,6 +713,23 @@ async function testDocxExplicitOffToggles() {
   console.log('  -> [PASS] Explicitly disabled formatting stays disabled.\n');
 }
 
+async function testDocxAbsoluteHeaderTarget() {
+  console.log('[TEST 15] Testing DOCX header/footer parts referenced by absolute relationship targets...');
+  const zip = await JSZip.loadAsync(await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph('body')] }] })));
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  zip.file('word/header9.xml', `<?xml version="1.0"?><w:hdr ${NS}><w:p><w:r><w:t>Absolute header text</w:t></w:r></w:p></w:hdr>`);
+  let rels = await zip.file('word/_rels/document.xml.rels').async('string');
+  rels = rels.replace('</Relationships>', '<Relationship Id="rIdHdr9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="/word/header9.xml"/></Relationships>');
+  zip.file('word/_rels/document.xml.rels', rels);
+  const xml = await zip.file('word/document.xml').async('string');
+  zip.file('word/document.xml', xml.replace(/<w:sectPr\b([^>]*)>/, '<w:sectPr$1><w:headerReference w:type="default" r:id="rIdHdr9"/>')
+    .replace(/<w:document\b/, m => /xmlns:r=/.test(xml) ? m : `${m} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`));
+  const buffer = await zip.generateAsync({ type: 'uint8array' });
+  const { header } = await importDocxFile({ name: 'abs.docx', arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) });
+  if (!header || !header.text.includes('Absolute header text')) throw new Error(`Header with absolute target was dropped: ${JSON.stringify(header)}`);
+  console.log('  -> [PASS] Absolute header target resolved.\n');
+}
+
 async function runAll() {
   try {
     await testWordDocxRoundtrip();
@@ -729,7 +746,8 @@ async function runAll() {
     await testPdfConversionQualityAudit();
     await testPdfVisualFidelityModeRouting();
     await testDocxExplicitOffToggles();
-    console.log('=== ALL TESTS PASSED SUCCESSFULLY (14/14) ===');
+    await testDocxAbsoluteHeaderTarget();
+    console.log('=== ALL TESTS PASSED SUCCESSFULLY (15/15) ===');
     process.exit(0);
   } catch (err) {
     console.error('Test failure:', err);

@@ -1471,7 +1471,7 @@ function ooxmlHtml(documentXml: string, stylesXml: string, relsXml: string, medi
         const blip = xmlDesc(node, 'blip')[0];
         const rid = blip?.getAttribute('r:embed') || blip?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed');
         const target = rid && rels.get(rid);
-        const path = target ? (target.startsWith('/') ? target.slice(1) : `word/${target}`).replace('word/word/', 'word/') : '';
+        const path: string = target ? (target.startsWith('/') ? target.slice(1) : `word/${target}`).replace('word/word/', 'word/') : '';
         const src = path && media.get(path);
         if (src) {
           const extent = xmlDesc(node, 'extent')[0];
@@ -1707,8 +1707,9 @@ export async function importDocxFile(file: File): Promise<ImportedDocx> {
     for (const ref of refs) {
       const id = ref.getAttribute('r:id') || ref.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
       const target = id && targets.get(id);
-      const path = target ? `word/${target}`.replace('word/word/', 'word/') : '';
-      const sourceXml = path && await zip.file(path)?.async('text');
+      // Targets are relative to word/, or absolute ("/word/header1.xml") as some writers emit.
+      const path = target ? (target.startsWith('/') ? target.slice(1) : `word/${target}`).replace('word/word/', 'word/') : '';
+      const sourceXml: string | undefined = path ? await zip.file(path)?.async('text') : undefined;
       if (!sourceXml) continue;
       // Tag the cached result of each page field so the canvas can number every
       // page and the export can write a live field back in the same spot.
