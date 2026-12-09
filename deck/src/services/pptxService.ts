@@ -194,8 +194,10 @@ function xmlAttr(element: Element | null, name: string): string {
     '';
 }
 
-function normalizeZipPath(baseFile: string, target: string): string {
-  const base = baseFile.split('/').slice(0, -1);
+export function normalizeZipPath(baseFile: string, target: string): string {
+  // An absolute target ("/ppt/slides/slide1.xml") is rooted at the package, not
+  // at the part that holds the relationship.
+  const base = target.startsWith('/') ? [] : baseFile.split('/').slice(0, -1);
   const parts = [...base, ...target.split('/')];
   const result: string[] = [];
   parts.forEach(part => {
