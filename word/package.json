@@ -17,7 +17,7 @@
     "electron:dev": "NODE_ENV=development electron electron/main.cjs",
     "electron:start": "vite build && electron electron/main.cjs",
     "start": "vite build && electron electron/main.cjs",
-    "test": "node --import tsx test/verify-office.mjs && node --import tsx test/verify-pdf-fidelity.mjs && node --import tsx test/verify-save-error.mjs",
+    "test": "node --import tsx test/verify-office.mjs && node --import tsx test/verify-pdf-fidelity.mjs && node --import tsx test/verify-save-error.mjs && node test/verify-save-file-atomic.mjs",
     "test:open-pdf": "npm run build && electron test/verify-docx-open-and-pdf.mjs",
     "dist:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
     "dist:mac:arm64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64",

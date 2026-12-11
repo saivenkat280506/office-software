@@ -48,7 +48,16 @@ function registerSaveFileHandler(ipcMain, getWindow) {
 
       const bytes = payload.data;
       const buffer = Buffer.from(bytes.buffer || bytes, bytes.byteOffset || 0, bytes.byteLength || bytes.length);
-      fs.writeFileSync(filePath, buffer);
+      // Write to a sibling temp file and rename it into place, so a failed
+      // write (disk full, permissions) never truncates the user's existing file.
+      const tempPath = path.join(path.dirname(filePath), `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`);
+      try {
+        fs.writeFileSync(tempPath, buffer);
+        fs.renameSync(tempPath, filePath);
+      } catch (writeErr) {
+        try { fs.unlinkSync(tempPath); } catch { /* temp file may not exist */ }
+        throw writeErr;
+      }
       return { saved: true, path: filePath };
     } catch (err) {
       console.error('Failed to save exported file', err);
