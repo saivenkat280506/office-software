@@ -11,6 +11,7 @@ import { promptOpenFile } from './services/fileOps';
 import { convertPdfToWord, ConvertedPdfDocument } from './services/pdfToWordService';
 import { convertRtfToWord } from './services/rtfToWordService';
 import { convertMarkdownToWord } from './services/markdownToWordService';
+import { buildGdocReference } from './services/gdocReference';
 import { WordApp } from './components/WordApp';
 import { WordLogoIcon } from './components/WordIcons';
 import { HomePage } from './components/common/HomePage';
@@ -138,14 +139,7 @@ export const App: React.FC = () => {
     } else if (fileName.endsWith('.gdoc')) {
       try {
         const text = await file.text();
-        let gdocTitle = name.replace(/\.[^/.]+$/, '');
-        let gdocUrl = '';
-        try {
-          const parsed = JSON.parse(text);
-          if (parsed.url) gdocUrl = parsed.url;
-          if (parsed.doc_id) gdocTitle = parsed.doc_id;
-        } catch (e) {}
-        const html = `<h2>${gdocTitle}</h2><p><strong>Google Docs reference:</strong> <a href="${gdocUrl}" target="_blank" rel="noreferrer">${gdocUrl || 'Online Document'}</a></p><p>Document loaded from Google Drive / Google Doc link.</p>`;
+        const { title: gdocTitle, url: gdocUrl, html } = buildGdocReference(text, name.replace(/\.[^/.]+$/, ''));
         const newWordDoc: WordDocument = {
           meta: {
             id: 'word_' + Date.now(),
