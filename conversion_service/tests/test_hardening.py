@@ -82,3 +82,26 @@ class TestServerLimits(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestJobQueueCleanup(unittest.TestCase):
+    def test_failed_job_releases_its_work_dir(self):
+        from unittest import mock
+        from conversion_service.models import ConversionResult, FidelityReport
+        from conversion_service.pipeline import WORK_DIR_PREFIX
+        from conversion_service.queue.job_queue import JobQueue, ConversionJob, JobStatus
+
+        work_dir = tempfile.mkdtemp(prefix=WORK_DIR_PREFIX)
+        docx = os.path.join(work_dir, "bad.docx")
+        with open(docx, "wb") as f:
+            f.write(b"x")
+        failing = ConversionResult(
+            success=False, docx_path=docx, error_message="validation failed",
+            report=FidelityReport(source_format="md", conversion_method="pandoc", fidelity_score=10.0),
+        )
+        queue = JobQueue(max_concurrent_workers=1)
+        queue.jobs["j1"] = ConversionJob(id="j1", filename="bad.md")
+        with mock.patch("conversion_service.queue.job_queue.convert_document", return_value=failing):
+            queue._run_job_worker("j1", b"# x", "bad.md", None, None)
+        self.assertEqual(queue.jobs["j1"].status, JobStatus.FAILED)
+        self.assertFalse(os.path.exists(work_dir))

@@ -11,7 +11,7 @@ from typing import Dict, Optional, Callable
 from dataclasses import dataclass, field
 
 from ..models import ConversionResult, ConversionOptions
-from ..pipeline import convert_document
+from ..pipeline import convert_document, release_output
 
 
 class JobStatus(str, Enum):
@@ -104,6 +104,9 @@ class JobQueue:
             else:
                 job.status = JobStatus.FAILED
                 job.error = result.error_message or "Conversion failed"
+                # A failed job can never be downloaded, so drop the work dir the
+                # pipeline kept for its (invalid) output instead of leaking it.
+                release_output(result.docx_path)
 
         except Exception as e:
             job.status = JobStatus.FAILED
