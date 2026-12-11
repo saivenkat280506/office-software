@@ -283,17 +283,49 @@ function pptxColor(parent: Element | null, fallback = 'transparent', theme?: Sch
 }
 
 function applyColorModifiers(base: string, source: Element): string {
-  if (!/^#?[0-9a-f]{6}$/i.test(base)) return base;
-  const rgb = base.replace('#', '').match(/../g)!.map(v => parseInt(v, 16));
   const mods: Record<string, number> = {};
   Array.from(source.children).forEach(node => { const n = node.localName || node.tagName.split(':').pop() || ''; const v = Number(xmlAttr(node, 'val')); if (n && Number.isFinite(v)) mods[n] = v / 100000; });
-  let vals = rgb;
+  return applyColorMods(base, mods);
+}
+
+/**
+ * Applies DrawingML colour modifiers (values already divided by 100000).
+ * lumMod/lumOff act on HSL lightness, as PowerPoint does: scaling the RGB
+ * channels instead leaves black unchanged ("Text 1, Lighter 50%" stayed
+ * black) and over-saturates tints.
+ */
+export function applyColorMods(base: string, mods: Record<string, number>): string {
+  if (!/^#?[0-9a-f]{6}$/i.test(base)) return base;
+  let vals = base.replace('#', '').match(/../g)!.map(v => parseInt(v, 16));
   if (mods.shade !== undefined) vals = vals.map(c => c * mods.shade);
   if (mods.tint !== undefined) vals = vals.map(c => c + (255 - c) * mods.tint);
   if (mods.lumMod !== undefined || mods.lumOff !== undefined) {
-    const max = Math.max(...vals), min = Math.min(...vals); let l = (max + min) / 510;
-    l = l * (mods.lumMod ?? 1) + (mods.lumOff ?? 0);
-    const factor = l / Math.max(0.0001, (max + min) / 510); vals = vals.map(c => c * factor);
+    const [r, g, b] = vals.map(c => c / 255);
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let h = 0, sat = 0;
+    const l0 = (max + min) / 2;
+    if (max !== min) {
+      const d = max - min;
+      sat = l0 > 0.5 ? d / (2 - max - min) : d / (max + min);
+      h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+      h /= 6;
+    }
+    const l = Math.max(0, Math.min(1, l0 * (mods.lumMod ?? 1) + (mods.lumOff ?? 0)));
+    if (sat === 0) {
+      vals = [l, l, l].map(c => c * 255);
+    } else {
+      const q = l < 0.5 ? l * (1 + sat) : l + sat - l * sat;
+      const p = 2 * l - q;
+      const hue = (t: number) => {
+        if (t < 0) t += 1;
+        if (t > 1) t -= 1;
+        if (t < 1 / 6) return p + (q - p) * 6 * t;
+        if (t < 1 / 2) return q;
+        if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+        return p;
+      };
+      vals = [hue(h + 1 / 3), hue(h), hue(h - 1 / 3)].map(c => c * 255);
+    }
   }
   return `#${vals.map(c => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
 }

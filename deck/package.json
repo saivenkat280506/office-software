@@ -16,7 +16,7 @@
     "preview": "vite preview",
     "electron:dev": "NODE_ENV=development electron electron/main.cjs",
     "electron:start": "vite build && electron electron/main.cjs",
-    "test": "node test/verify-deck.mjs && npx tsx test/test-deck-draft-and-home.mjs && npx tsx test/verify-save-error.mjs && npx tsx test/verify-pptx-paths.mjs",
+    "test": "node test/verify-deck.mjs && npx tsx test/test-deck-draft-and-home.mjs && npx tsx test/verify-save-error.mjs && npx tsx test/verify-pptx-paths.mjs && npx tsx test/verify-pptx-colors.mjs",
     "test:e2e": "electron test/qa-dom-suite.mjs",
     "test:open-pdf": "npm run build && electron test/verify-pptx-open-and-pdf.mjs",
     "dist:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
