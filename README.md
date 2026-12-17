@@ -190,7 +190,7 @@ This project was engineered using modern frontier LLMs and next-generation agent
 - **DOCX**: Native OpenXML import and export preserving formatting, headings, tables, and images.
 - **PDF & OCR Pipeline**: Text PDFs parsed via PDF.js; scanned PDFs processed through local Tesseract or `tesseract.js` with layout preservation and table reconstruction.
 - **Markdown & HTML**: Clean semantic Markdown import; WebKit/HTML sanitizer converting dirty tags into clean Word styles.
-- **PDF Export**: Vectorized multi-page PDF export via `jspdf` and `html2canvas`.
+- **PDF Export**: Multi-page PDF export via `jspdf` and `html2canvas`, written through the app's own save path — a native *Save as* dialog on the desktop build, a download in the browser. The file keeps the document's name.
 
 ---
 
@@ -219,11 +219,17 @@ This project was engineered using modern frontier LLMs and next-generation agent
 - **Fullscreen Slide Show**: Keyboard-driven viewer (`Arrow keys`, `F5`, `Esc`) with presenter HUD, slide counter, and transition rendering.
 - **Record Suite**: Integrated slide narration recorder, screen capture, and video export.
 
+### Import Capabilities
+- **PPTX**: Native OpenXML import that opens a real PowerPoint file exactly as its author designed it — slide order, text, fonts, colours, images, tables and speaker notes are all carried over.
+- **Layout & Master Inheritance**: Placeholder shapes that carry no position of their own (the way PowerPoint writes title and content placeholders) inherit their geometry and their default text size from the slide layout and, through it, from the slide master.
+- **Theme Resolution**: Scheme colours (`accent1`, `tx1`, …) are read from the theme inside the file, so imported slides keep the palette they were designed with.
+- **Also openable**: PDF (converted into slides), Markdown, HTML, plain text, Google Slides references and Deck Studio JSON.
+
 ### Export Capabilities
 - **PPTX**: Real presentation packaging via `pptxgenjs` compatible with Microsoft PowerPoint, Keynote, and Google Slides.
 - **Self-Contained HTML Presentation**: Export decks as standalone zero-dependency interactive HTML presentations.
 - **Text Outline**: Slide-by-slide text and speaker notes outline export.
-- **PDF**: Vector PDF slides export via `jspdf`.
+- **PDF**: One 16:9 page per slide, rendered at 2× slide resolution and written through the app's own save path — a native *Save as* dialog on the desktop build, a download in the browser. The file keeps the deck's name.
 
 ---
 
@@ -390,6 +396,25 @@ npm --prefix deck run test:e2e
 
 # Conversion service: Unit and regression suite
 npm run converter:test
+```
+
+### Open & Export Verification
+
+These suites drive the real apps (Electron renderer, production bundle) and check
+the two paths a user depends on most — opening a file and exporting it to PDF.
+Nothing is judged by eye: the imported document is compared against the source
+package, and the exported PDF is opened again and measured.
+
+```bash
+# Deck: opens the sample .pptx, checks every slide against the source package
+# (text, geometry, placeholder inheritance, notes) and verifies the exported PDF
+npm --prefix deck run test:open-pdf
+
+# Word: opens a .docx and verifies the exported PDF
+npm --prefix word run test:open-pdf
+
+# Both
+npm run test:open-pdf
 ```
 
 ---

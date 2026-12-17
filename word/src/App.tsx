@@ -8,12 +8,13 @@ import {
 } from './services/storage';
 import { importDocxFile } from './services/docxService';
 import { promptOpenFile } from './services/fileOps';
-import { convertPdfToWord } from './services/pdfToWordService';
+import { convertPdfToWord, ConvertedPdfDocument } from './services/pdfToWordService';
 import { convertRtfToWord } from './services/rtfToWordService';
 import { convertMarkdownToWord } from './services/markdownToWordService';
 import { WordApp } from './components/WordApp';
 import { WordLogoIcon } from './components/WordIcons';
 import { HomePage } from './components/common/HomePage';
+import { PdfConversionDialog } from './components/common/PdfConversionDialog';
 
 import './styles/fluent.css';
 import './styles/ribbon.css';
@@ -26,6 +27,32 @@ export const App: React.FC = () => {
   const theme = 'light' as const;
   const [isLoading, setIsLoading] = useState(true);
   const [view, setView] = useState<'home' | 'editor'>('home');
+  // A PDF that was opened and still waits for the user to choose how it
+  // should become a Word document.
+  const [pendingPdfFile, setPendingPdfFile] = useState<File | null>(null);
+  const [pendingPdfName, setPendingPdfName] = useState<string>('');
+
+  const buildWordDocFromConversion = (converted: ConvertedPdfDocument, fallbackName: string): WordDocument => ({
+    meta: {
+      id: 'word_' + Date.now(),
+      title: converted.title || fallbackName.replace(/\.[^/.]+$/, ''),
+      type: 'word',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      wordCount: converted.wordCount
+    },
+    content: {
+      settings: converted.settings || {
+        size: 'Letter',
+        orientation: 'portrait',
+        margins: { top: 1, bottom: 1, left: 1, right: 1 }
+      },
+      header: converted.header,
+      footer: converted.footer,
+      html: converted.html,
+      rawText: converted.rawText
+    }
+  });
 
   // Enforce light theme
   useEffect(() => {
@@ -50,34 +77,11 @@ export const App: React.FC = () => {
     const file = new File([blob], name);
 
     if (fileName.endsWith('.pdf')) {
-      try {
-        const converted = await convertPdfToWord(file, { mode: 'editable-flow' });
-        const newWordDoc: WordDocument = {
-          meta: {
-            id: 'word_' + Date.now(),
-            title: converted.title || name.replace(/\.[^/.]+$/, ''),
-            type: 'word',
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-            wordCount: converted.wordCount
-          },
-          content: {
-            settings: converted.settings || {
-              size: 'Letter',
-              orientation: 'portrait',
-              margins: { top: 1, bottom: 1, left: 1, right: 1 }
-            },
-            header: converted.header,
-            footer: converted.footer,
-            html: converted.html,
-            rawText: converted.rawText
-          }
-        };
-        await saveDocument(newWordDoc);
-        activateLoadedDoc(newWordDoc);
-      } catch (err) {
-        console.error('Failed to convert PDF file', err);
-      }
+      // A PDF can become a Word document in two very different ways. Let the
+      // user choose instead of silently picking one for them.
+      setPendingPdfFile(file);
+      setPendingPdfName(name);
+      return;
     } else if (fileName.endsWith('.docx') || fileName.endsWith('.doc') || fileName.endsWith('.dotx') || fileName.endsWith('.docm')) {
       try {
         const imported = await importDocxFile(file);
@@ -92,6 +96,8 @@ export const App: React.FC = () => {
           },
           content: {
             settings: imported.settings,
+            header: imported.header,
+            footer: imported.footer,
             html: imported.html,
             rawText: imported.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
           }
@@ -497,32 +503,57 @@ export const App: React.FC = () => {
     );
   }
 
+  const handlePdfConverted = async (converted: ConvertedPdfDocument) => {
+    const newWordDoc = buildWordDocFromConversion(converted, pendingPdfName);
+    await saveDocument(newWordDoc);
+    activateLoadedDoc(newWordDoc);
+  };
+
+  const pdfDialog = (
+    <PdfConversionDialog
+      isOpen={Boolean(pendingPdfFile)}
+      initialFile={pendingPdfFile}
+      onClose={() => {
+        setPendingPdfFile(null);
+        setPendingPdfName('');
+      }}
+      onSuccess={handlePdfConverted}
+      theme={theme}
+    />
+  );
+
   if (view === 'home') {
     return (
-      <HomePage
-        currentDoc={currentDoc}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        onResumeCurrentDoc={handleResumeCurrentDoc}
-        onNewDocument={(templateType) => handleCreateNew('Untitled Document', templateType)}
-        onOpenDocument={handleOpenFileFromDisk}
-        onConvertPdf={handleConvertPdf}
-        onSelectDraft={handleSelectDraft}
-        onRestoreRevision={handleRestoreRevision}
-      />
+      <>
+        <HomePage
+          currentDoc={currentDoc}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onResumeCurrentDoc={handleResumeCurrentDoc}
+          onNewDocument={(templateType) => handleCreateNew('Untitled Document', templateType)}
+          onOpenDocument={handleOpenFileFromDisk}
+          onConvertPdf={handleConvertPdf}
+          onSelectDraft={handleSelectDraft}
+          onRestoreRevision={handleRestoreRevision}
+        />
+        {pdfDialog}
+      </>
     );
   }
 
   return (
-    <WordApp
-      key={currentDoc.meta.id}
-      initialDocument={currentDoc}
-      theme={theme}
-      onToggleTheme={handleToggleTheme}
-      onBackToHome={() => setView('home')}
-      onNewDocument={(templateType?: any) => handleCreateNew('Untitled Document', templateType)}
-      onOpenDocument={handleOpenFileFromDisk}
-    />
+    <>
+      <WordApp
+        key={currentDoc.meta.id}
+        initialDocument={currentDoc}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        onBackToHome={() => setView('home')}
+        onNewDocument={(templateType?: any) => handleCreateNew('Untitled Document', templateType)}
+        onOpenDocument={handleOpenFileFromDisk}
+      />
+      {pdfDialog}
+    </>
   );
 };
 

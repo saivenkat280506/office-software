@@ -302,8 +302,12 @@ function findAlignmentGrids(
   // Group spans into lines by baseline
   const linesMap = new Map<number, PdfSpan[]>();
   for (const span of textSpans) {
-    // skip spans already inside a bordered grid
+    // Skip spans already inside a bordered grid. A grid with a single column
+    // never becomes a table, so it must not hide the text from the alignment
+    // detector below.
     const insideGrid = existingGrids.some(g =>
+      g.xCoords.length >= 3 &&
+      g.yCoords.length >= 2 &&
       span.bbox.x >= g.bbox.x &&
       span.bbox.x + span.bbox.width <= g.bbox.x + g.bbox.width &&
       span.bbox.y >= g.bbox.y &&

@@ -1635,7 +1635,9 @@ export const WordApp: React.FC<WordAppProps> = ({
   const handleExportPdf = async () => {
     if (containerRef.current) {
       const current = docRef.current;
-      await exportWordElementToPdf(containerRef.current, `${current.meta.title}.pdf`, current.content.settings);
+      const fileName = `${current.meta.title}.pdf`;
+      const blob = await exportWordElementToPdf(containerRef.current, fileName, current.content.settings);
+      await saveBlobToFile(blob, fileName, 'PDF Document', '.pdf');
       await markDraftExported(current.meta.id);
       const updated: WordDocument = {
         ...current,

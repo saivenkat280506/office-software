@@ -68,7 +68,7 @@ export const App: React.FC = () => {
           },
           content: {
             aspectRatio: imported.aspectRatio || '16:9',
-            theme: {
+            theme: imported.theme || {
               id: 'imported',
               name: 'Imported Theme',
               fontHeading: 'Segoe UI, sans-serif',
