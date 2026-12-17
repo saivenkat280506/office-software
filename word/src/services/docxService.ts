@@ -137,6 +137,11 @@ function firstFontFamily(familyCss: string | undefined | null): string | undefin
  */
 function appendExactPageChildren(el: Element, children: (Paragraph | Table)[]): void {
   const pageWAttr = parseFloat(el.getAttribute('data-page-w') || '') || 0;
+  // A page that was reproduced from a picture already shows its text in the
+  // image. The text layer is still written into the document, but as hidden
+  // text: the file keeps the words (they can be found and copied) while the
+  // picture stays the only thing that is printed.
+  const hasPagePicture = el.getAttribute('data-page-raster') === '1';
 
   Array.from(el.children).forEach((child) => {
     const tag = child.tagName.toLowerCase();
@@ -271,7 +276,8 @@ function appendExactPageChildren(el: Element, children: (Paragraph | Table)[]): 
               new TextRun({
                 text: ' '.repeat(n),
                 size: Math.round(lastSizePx * 1.5),
-                ...(lastFont ? { font: lastFont } : {})
+                ...(lastFont ? { font: lastFont } : {}),
+                ...(hasPagePicture ? { vanish: true } : {})
               })
             );
           }
@@ -292,7 +298,8 @@ function appendExactPageChildren(el: Element, children: (Paragraph | Table)[]): 
             ...(family ? { font: family } : {}),
             ...(bold ? { bold: true } : {}),
             ...(italic ? { italics: true } : {}),
-            ...(colorHex ? { color: colorHex } : {})
+            ...(colorHex ? { color: colorHex } : {}),
+            ...(hasPagePicture ? { vanish: true } : {})
           })
         );
         lastSizePx = sizePx;
@@ -769,6 +776,9 @@ function convertElementToDocxBlocks(el: HTMLElement, parentContext: BlockContext
         alignment: align,
         keepNext: true,
         keepLines: true,
+        // A heading that sits on a coloured band keeps that band as its
+        // shading, so light text stays readable in the exported document.
+        shading: parentContext.shading,
         spacing: defaultSpacings[levelNum] || { before: 200, after: 100 },
         children: runs.length > 0 ? runs : [new TextRun({ text: el.textContent || '' })]
       })

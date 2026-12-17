@@ -150,7 +150,7 @@ export async function exportWordElementToPdf(containerEl: HTMLElement, filename:
 export async function exportAllSlidesToPdf(
   renderContainer: HTMLElement,
   filename: string
-): Promise<void> {
+): Promise<Blob> {
   const pdf = new jsPDF({
     orientation: 'landscape',
     unit: 'pt',
@@ -181,11 +181,17 @@ export async function exportAllSlidesToPdf(
     pdf.addImage(imgData, 'JPEG', 0, 0, 960, 540);
   }
 
+  // The blob is returned instead of calling jsPDF's own save(): that helper
+  // clicks an anchor that is not attached to the document, and the desktop app
+  // then stores the file under a generated name instead of the deck name.
+  // The caller saves it through the app's own file pipeline.
+  const blob = pdf.output('blob');
+
   if (typeof window !== 'undefined') {
     try {
-      (window as any).__lastExportedPdfBlob = pdf.output('blob');
+      (window as any).__lastExportedPdfBlob = blob;
       (window as any).__lastExportedPdfName = filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
     } catch (e) {}
   }
-  pdf.save(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
+  return blob;
 }

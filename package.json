@@ -11,6 +11,7 @@
     "build:deck": "npm --prefix deck run build",
     "clean": "rm -rf word/dist deck/dist word/*.tsbuildinfo deck/*.tsbuildinfo word/scratch",
     "test": "npm --prefix word test && npm --prefix deck test && npm run converter:test",
+    "test:open-pdf": "npm --prefix deck run test:open-pdf && npm --prefix word run test:open-pdf",
     "word": "npm --prefix word run electron:dev",
     "deck": "npm --prefix deck run electron:dev",
     "dev:word": "npm --prefix word run dev",

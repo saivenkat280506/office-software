@@ -3,7 +3,7 @@
  * Extracts positioned text spans, vector shapes, and bitmap images from PDF pages.
  */
 import * as pdfjsLib from 'pdfjs-dist';
-import { PdfImage, PdfShape, PdfSpan } from './types';
+import { PdfImage, PdfPageRaster, PdfShape, PdfSpan } from './types';
 
 export interface PageExtractionResult {
   pageNumber: number;
@@ -14,6 +14,8 @@ export interface PageExtractionResult {
   shapes: PdfShape[];
   images: PdfImage[];
   rawText: string;
+  /** A picture of the whole page, used by the "keep it exactly as the PDF" mode. */
+  pageRaster?: PdfPageRaster;
 }
 
 const OPS: Record<string, number> = ((pdfjsLib as any).OPS) || {
@@ -212,10 +214,45 @@ function convertPdfImageToDataUrl(imgObj: any): string | null {
   return null;
 }
 
+/**
+ * Draws a PDF page onto a canvas and returns it as a PNG.
+ *
+ * This is what makes "keep the PDF exactly as it is" possible: the page is
+ * reproduced the way the PDF draws it - fonts, kerning, rules, gradients,
+ * vector art and embedded images together - instead of being rebuilt from the
+ * individual pieces the extractor can recognise.
+ */
+export async function renderPageToPng(
+  page: pdfjsLib.PDFPageProxy,
+  scale: number = 2
+): Promise<PdfPageRaster | null> {
+  if (typeof document === 'undefined') return null;
+  try {
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    // PDFs assume paper; a transparent canvas would show the page background
+    // through the exported document.
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    return {
+      dataUrl: canvas.toDataURL('image/png'),
+      widthPx: canvas.width,
+      heightPx: canvas.height
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function extractPageContent(
   page: pdfjsLib.PDFPageProxy,
   pageNum: number,
-  options?: { renderRaster?: boolean }
+  options?: { renderRaster?: boolean; rasterScale?: number }
 ): Promise<PageExtractionResult> {
   const baseViewport = page.getViewport({ scale: 1.0 });
   const widthPt = baseViewport.width;
@@ -705,6 +742,12 @@ export async function extractPageContent(
     }
   }
 
+  // 4. A picture of the complete page, for the mode that keeps the PDF as it is.
+  let pageRaster: PdfPageRaster | undefined;
+  if (options?.rasterScale) {
+    pageRaster = (await renderPageToPng(page, options.rasterScale)) || undefined;
+  }
+
   return {
     pageNumber: pageNum,
     widthPt,
@@ -713,6 +756,7 @@ export async function extractPageContent(
     spans,
     shapes,
     images,
-    rawText: rawText.trim()
+    rawText: rawText.trim(),
+    pageRaster
   };
 }

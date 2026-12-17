@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('app-close-requested', listener);
   },
   isMaximized: () => ipcRenderer.invoke('window-is-maximized'),
+  saveFile: (payload) => ipcRenderer.invoke('save-file', payload),
   getOpenedFile: () => ipcRenderer.invoke('get-opened-file'),
   onFileOpened: (callback) => {
     const listener = (_event, data) => callback(data);

@@ -275,6 +275,96 @@ const PPTX_ALIGNMENT: Record<string, 'left' | 'center' | 'right' | 'justify'> = 
 };
 
 /**
+ * Placeholder inheritance.
+ *
+ * A slide's placeholder shape (`<p:ph>`) usually carries no `<a:xfrm>` and no
+ * font size of its own: PowerPoint resolves the geometry from the slide layout,
+ * which in turn inherits from the slide master. Without that resolution every
+ * placeholder is drawn at the canvas origin, so the title, the slide number and
+ * the footer are piled on top of each other in the top-left corner.
+ */
+interface PlaceholderInfo {
+  xfrm?: { x: number; y: number; cx: number; cy: number } | null;
+  lstStyle?: Element | null;
+}
+
+function placeholderKey(ph: Element): string {
+  const type = xmlAttr(ph, 'type') || 'body';
+  const idx = xmlAttr(ph, 'idx') || '0';
+  return `${type}|${idx}`;
+}
+
+function parsePlaceholders(xml: string | undefined, parser: DOMParser): Map<string, PlaceholderInfo> {
+  const map = new Map<string, PlaceholderInfo>();
+  if (!xml) return map;
+  let doc: Document;
+  try {
+    doc = parser.parseFromString(xml, 'application/xml');
+  } catch {
+    return map;
+  }
+  const spTree = xmlDescendant(doc.documentElement, 'spTree');
+  if (!spTree) return map;
+  Array.from(spTree.children).forEach(child => {
+    if ((child.localName || child.tagName.split(':').pop()) !== 'sp') return;
+    const ph = xmlDescendant(child, 'ph');
+    if (!ph) return;
+    const info: PlaceholderInfo = {};
+    const xfrm = xmlDescendant(child, 'xfrm');
+    const off = xfrm ? xmlDescendant(xfrm, 'off') : null;
+    const ext = xfrm ? xmlDescendant(xfrm, 'ext') : null;
+    if (off && ext) {
+      info.xfrm = {
+        x: Number(xmlAttr(off, 'x')) || 0,
+        y: Number(xmlAttr(off, 'y')) || 0,
+        cx: Number(xmlAttr(ext, 'cx')) || 0,
+        cy: Number(xmlAttr(ext, 'cy')) || 0
+      };
+    }
+    const txBody = xmlDescendant(child, 'txBody');
+    info.lstStyle = txBody ? xmlDescendant(txBody, 'lstStyle') : null;
+    const key = placeholderKey(ph);
+    map.set(key, info);
+    // A placeholder without an index inherits from the placeholder of the same
+    // type with index 0.
+    const type = key.split('|')[0];
+    if (!map.has(`${type}|0`)) map.set(`${type}|0`, info);
+  });
+  return map;
+}
+
+function resolvePlaceholder(map: Map<string, PlaceholderInfo>, key: string): PlaceholderInfo | undefined {
+  return map.get(key) || map.get(`${key.split('|')[0]}|0`);
+}
+
+/** The default font size a list style defines (lstStyle/lvl1pPr/defRPr@sz). */
+function listStyleSize(lstStyle: Element | null | undefined): number | undefined {
+  if (!lstStyle) return undefined;
+  const lvl1 = xmlDescendant(lstStyle, 'lvl1pPr');
+  const defRPr = lvl1 ? xmlDescendant(lvl1, 'defRPr') : null;
+  const size = defRPr ? Number(xmlAttr(defRPr, 'sz')) : NaN;
+  return Number.isFinite(size) && size > 0 ? size : undefined;
+}
+
+function parseMasterTextStyles(xml: string | undefined, parser: DOMParser): { title?: number; body?: number; other?: number } {
+  const result: { title?: number; body?: number; other?: number } = {};
+  if (!xml) return result;
+  let doc: Document;
+  try {
+    doc = parser.parseFromString(xml, 'application/xml');
+  } catch {
+    return result;
+  }
+  const txStyles = xmlDescendant(doc.documentElement, 'txStyles');
+  if (!txStyles) return result;
+  (['titleStyle', 'bodyStyle', 'otherStyle'] as const).forEach(tag => {
+    const size = listStyleSize(xmlDescendant(txStyles, tag));
+    if (size) (result as Record<string, number>)[tag.replace('Style', '')] = size;
+  });
+  return result;
+}
+
+/**
  * Reads the PowerPoint text-body properties that change how the text has to be laid out:
  *  - wrap="none"    -> the text must not wrap inside the box
  *  - normAutofit    -> PowerPoint shrinks overflowing text; the saved fontScale is what
@@ -335,7 +425,7 @@ function parseTextBodyProps(shape: Element, emuToPx: number): {
   return result;
 }
 
-function parsePptxText(shape: Element, fontScale: number, theme?: SchemeColors): {
+function parsePptxText(shape: Element, fontScale: number, theme?: SchemeColors, inheritedSizeHundredths?: number): {
   text: string;
   fontSize: number;
   color: string;
@@ -357,7 +447,9 @@ function parsePptxText(shape: Element, fontScale: number, theme?: SchemeColors):
   });
   const firstRun = textBody.getElementsByTagNameNS('*', 'r')[0] || textBody;
   const runProps = xmlDescendant(firstRun, 'rPr') || xmlDescendant(firstRun, 'defRPr');
-  const sizeHundredths = Number(xmlAttr(runProps, 'sz')) || 1800;
+  // A run without its own size takes the size the placeholder inherits from
+  // the layout or the master.
+  const sizeHundredths = Number(xmlAttr(runProps, 'sz')) || inheritedSizeHundredths || 1800;
   const color = pptxColor(runProps ? xmlDescendant(runProps, 'solidFill') : null, '#1e293b', theme);
   const latin = runProps ? xmlDescendant(runProps, 'latin') : null;
   const typeface = xmlAttr(latin, 'typeface') || 'Aptos';
@@ -420,16 +512,32 @@ function parsePptxText(shape: Element, fontScale: number, theme?: SchemeColors):
   };
 }
 
-function parsePptxGeometry(shape: Element, sourceW: number, sourceH: number, canvasH: number) {
+function parsePptxGeometry(
+  shape: Element,
+  sourceW: number,
+  sourceH: number,
+  canvasH: number,
+  inheritedXfrm?: { x: number; y: number; cx: number; cy: number } | null
+) {
   const xfrm = xmlDescendant(shape, 'xfrm');
   const off = xfrm ? xmlDescendant(xfrm, 'off') : null;
   const ext = xfrm ? xmlDescendant(xfrm, 'ext') : null;
   const sx = 960 / sourceW;
   const sy = canvasH / sourceH;
-  const x = Number(xmlAttr(off, 'x')) || 0;
-  const y = Number(xmlAttr(off, 'y')) || 0;
-  const cx = Number(xmlAttr(ext, 'cx')) || sourceW * 0.25;
-  const cy = Number(xmlAttr(ext, 'cy')) || sourceH * 0.25;
+  // A placeholder without its own transform uses the layout's (and the
+  // master's) position.
+  const source = off && ext
+    ? {
+      x: Number(xmlAttr(off, 'x')) || 0,
+      y: Number(xmlAttr(off, 'y')) || 0,
+      cx: Number(xmlAttr(ext, 'cx')) || 0,
+      cy: Number(xmlAttr(ext, 'cy')) || 0
+    }
+    : inheritedXfrm;
+  const x = source ? source.x : 0;
+  const y = source ? source.y : 0;
+  const cx = source && source.cx ? source.cx : sourceW * 0.25;
+  const cy = source && source.cy ? source.cy : sourceH * 0.25;
   const rotation = Number(xmlAttr(xfrm, 'rot')) / 60000 || 0;
   return { x: x * sx, y: y * sy, width: cx * sx, height: cy * sy, rotation };
 }
@@ -512,6 +620,29 @@ export async function importPresentationFile(file: File): Promise<{ slides: Slid
     const slideRelsPath = slidePath.replace(/\/([^/]+)$/, '/_rels/$1.rels');
     const slideRelsXml = await zip.files[slideRelsPath]?.async('text');
     const slideRels = slideRelsXml ? parseRelationships(slideRelsXml, slidePath) : new Map<string, string>();
+
+    // Resolve the slide layout, and through it the slide master. Placeholders
+    // inherit their position and default text size from there. The relationship
+    // targets are already resolved to full paths inside the package.
+    const layoutPath = Array.from(slideRels.entries()).find(([, target]) => target.includes('slideLayout'))?.[1];
+    let layoutPlaceholders = new Map<string, PlaceholderInfo>();
+    let masterPlaceholders = new Map<string, PlaceholderInfo>();
+    let masterTextStyles: { title?: number; body?: number; other?: number } = {};
+    if (layoutPath) {
+      const layoutXml = await zip.files[layoutPath]?.async('text');
+      layoutPlaceholders = parsePlaceholders(layoutXml, parser);
+
+      const layoutRelsPath = layoutPath.replace(/\/([^/]+)$/, '/_rels/$1.rels');
+      const layoutRelsXml = await zip.files[layoutRelsPath]?.async('text');
+      const layoutRels = layoutRelsXml ? parseRelationships(layoutRelsXml, layoutPath) : new Map<string, string>();
+      const masterPath = Array.from(layoutRels.entries()).find(([, target]) => target.includes('slideMaster'))?.[1];
+      if (masterPath) {
+        const masterXml = await zip.files[masterPath]?.async('text');
+        masterPlaceholders = parsePlaceholders(masterXml, parser);
+        masterTextStyles = parseMasterTextStyles(masterXml, parser);
+      }
+    }
+
     const objects: SlideObject[] = [];
     const spTree = xmlDescendant(slideDoc.documentElement, 'spTree');
     const children = spTree ? Array.from(spTree.children) : [];
@@ -519,7 +650,25 @@ export async function importPresentationFile(file: File): Promise<{ slides: Slid
     for (const child of children) {
       const kind = child.localName || child.tagName.split(':').pop();
       if (kind === 'sp') {
-        const text = parsePptxText(child, fontScale, theme);
+        // Placeholder inheritance: the shape's own transform wins, then the
+        // layout's, then the master's.
+        const ph = xmlDescendant(child, 'ph');
+        const phKey = ph ? placeholderKey(ph) : null;
+        const layoutPh = phKey ? resolvePlaceholder(layoutPlaceholders, phKey) : undefined;
+        const masterPh = phKey ? resolvePlaceholder(masterPlaceholders, phKey) : undefined;
+        const inheritedXfrm = (layoutPh?.xfrm || masterPh?.xfrm) || null;
+        const phType = ph ? (xmlAttr(ph, 'type') || 'body') : '';
+        const styleKind = phType === 'title' || phType === 'ctrTitle' ? 'title'
+          : (phType === 'body' || phType === 'subTitle' || phType === 'obj' ? 'body' : 'other');
+        const ownLstStyle = (() => {
+          const txBody = xmlDescendant(child, 'txBody');
+          return txBody ? xmlDescendant(txBody, 'lstStyle') : null;
+        })();
+        const inheritedSize = listStyleSize(ownLstStyle)
+          ?? listStyleSize(layoutPh?.lstStyle)
+          ?? masterTextStyles[styleKind as 'title' | 'body' | 'other'];
+
+        const text = parsePptxText(child, fontScale, theme, inheritedSize);
         const bodyProps = parseTextBodyProps(child, emuToPx);
         // Only inspect the shape properties. Searching the whole `<p:sp>`
         // subtree also finds text-run fills and makes ordinary text boxes
@@ -529,7 +678,7 @@ export async function importPresentationFile(file: File): Promise<{ slides: Slid
         const solidFill = spPr ? xmlDescendant(spPr, 'solidFill') : null;
         const line = spPr ? xmlDescendant(spPr, 'ln') : null;
         const lineFill = line ? xmlDescendant(line, 'solidFill') : null;
-        const bounds = parsePptxGeometry(child, sourceW, sourceH, canvasH);
+        const bounds = parsePptxGeometry(child, sourceW, sourceH, canvasH, inheritedXfrm);
         const isTextBox = !solidFill && !lineFill;
         objects.push({
           id: `obj_import_${slideIndex}_${objects.length}`,
